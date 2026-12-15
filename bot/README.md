@@ -66,3 +66,18 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 - `npm test`: unit tests for the strategy and the safety limits
 - `npm run typecheck`
 - Code: `src/index.ts` (main loop and commands), `src/risk.ts` (limits), `src/strategy.ts`, `src/alpaca.ts`, `src/telegram.ts`
+
+## Pump.fun (high risk)
+
+Optional. Trades brand-new Solana memecoins on pump.fun. Most of these coins go to zero; only use money you are fine losing.
+
+How it trades: it watches every new launch (PumpPortal's free feed), buys a coin only if it has a name, the creator's own first buy was 0.2–3 SOL and the market cap is still small, then sells at **+50%**, **-25%**, or after **5 minutes**, whichever comes first. One buy every 2 minutes at most, 2 coins at once, 0.01 SOL each. It stops buying when the wallet drops to 0.01 SOL. All of these are settings in `.env`.
+
+It uses its **own burner wallet**, never your Phantom wallet.
+
+1. **Practice first** (fake trades, real prices, no wallet needed). In `.env` set `PUMP_ENABLED=yes` and `PUMP_MODE=practice`, then `npm start`. Watch the Telegram texts for a while.
+2. **Go live:** run `npm run pump:wallet`. It creates `pump-wallet.json` (your burner's key, git-ignored; back it up privately and never share it) and prints an address. In Phantom, send your test SOL to that address. Run `npm run pump:wallet` again to see the balance, then set `PUMP_MODE=live` in `.env` and restart with `npm start`.
+
+Telegram commands: `/pump` status, `/pumpstop` no new buys, `/pumpstart` resume, `/pumpsell` sell all coins now. `/stop` and `/flatten` also cover pump.fun.
+
+Costs: each round trip pays about 1% pump.fun fees plus 0.5% PumpPortal fees each way, plus a tiny network fee. The bot closes each coin's token account after selling to get back its ~0.002 SOL deposit.

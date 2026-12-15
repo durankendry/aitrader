@@ -66,6 +66,23 @@ export function loadConfig() {
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean),
     limits,
+    pump: {
+      enabled: (process.env.PUMP_ENABLED || "no").toLowerCase() === "yes",
+      mode: ((process.env.PUMP_MODE || "practice").toLowerCase() === "live" ? "live" : "practice") as "practice" | "live",
+      rpcUrl: process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
+      slippagePct: num("PUMP_SLIPPAGE_PCT", 15),
+      priorityFeeSol: num("PUMP_PRIORITY_FEE_SOL", 0.0001),
+      practiceStartSol: num("PUMP_PRACTICE_START_SOL", 0.06),
+      limits: {
+        buySol: num("PUMP_BUY_SOL", 0.01),
+        maxOpen: num("PUMP_MAX_OPEN", 2),
+        takeProfitPct: num("PUMP_TAKE_PROFIT_PCT", 50),
+        stopLossPct: num("PUMP_STOP_LOSS_PCT", 25),
+        maxHoldMin: num("PUMP_MAX_HOLD_MIN", 5),
+        minBalanceSol: num("PUMP_MIN_BALANCE_SOL", 0.01),
+        cooldownSec: num("PUMP_COOLDOWN_SEC", 120),
+      },
+    },
   };
 }
 

@@ -5,11 +5,14 @@ import { loadConfig } from "./config.ts";
 import { blockReason, cryptoQtyFor, dayPnl, exitReason, normSymbol, sharesFor, type BotState } from "./risk.ts";
 import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
+import { PumpTrader } from "./pump/trader.ts";
+import { loadWallet } from "./pump/wallet.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
 const tg = cfg.telegram?.chatId ? new Telegram(cfg.telegram.token, cfg.telegram.chatId) : null;
 const state: BotState = { halted: false };
+let pump: PumpTrader | null = null;
 const LOOP_MS = 60_000;
 let lastSummaryDay = "";
 let flattenedForDay = "";
@@ -46,13 +49,27 @@ async function handleCommand(text: string) {
   switch (cmd) {
     case "status":
     case "positions":
-      return tg?.send(await statusText());
+      await tg?.send(await statusText());
+      return pump && tg?.send(pump.status());
+    case "pump":
+      return tg?.send(pump ? pump.status() : "Pump.fun trading is off (PUMP_ENABLED=no).");
+    case "pumpstop":
+      if (pump) pump.paused = true;
+      return notify("⛔ Pump.fun: no new buys. Open coins still sell on their rules; /pumpsell sells them now.");
+    case "pumpstart":
+      if (pump) pump.paused = false;
+      return notify("▶️ Pump.fun: hunting again.");
+    case "pumpsell":
+      await pump?.sellAll();
+      return notify("🧯 Pump.fun: sold all coins.");
     case "stop":
+      if (pump) pump.paused = true;
       state.halted = true;
       state.haltReason = "stopped from phone";
       return notify("⛔ Stopped. No new trades. Open positions are kept; send /flatten to sell everything.");
     case "start":
     case "resume":
+      if (pump) pump.paused = false;
       state.halted = false;
       state.haltReason = undefined;
       return notify("▶️ Resumed. The bot may open new trades again.");
@@ -60,11 +77,14 @@ async function handleCommand(text: string) {
     case "panic":
       state.halted = true;
       state.haltReason = "flattened from phone";
+      if (pump) pump.paused = true;
+      await pump?.sellAll();
       await alpaca.closeAll();
       return notify("🧯 Cancelled all orders, sold all positions, and stopped. Send /start to resume.");
     default:
       return tg?.send(
-        "Commands:\n/status – account and positions\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop",
+        "Commands:\n/status – account and positions\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop\n" +
+          "/pump – pump.fun status\n/pumpstop – no new pump.fun buys\n/pumpstart – resume pump.fun\n/pumpsell – sell all pump.fun coins",
       );
   }
 }
@@ -172,4 +192,8 @@ async function commandLoop() {
 }
 
 await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
+if (cfg.pump.enabled) {
+  pump = new PumpTrader(cfg.pump, await loadWallet(), notify);
+  await pump.start();
+}
 await Promise.all([tradingLoop(), commandLoop()]);
