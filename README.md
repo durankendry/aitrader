@@ -17,3 +17,7 @@ npm run dev
 Open the local URL in a browser with the Phantom extension installed and go to the Phantom Wallet tab.
 
 The public Solana RPC is rate-limited. For reliable loading, copy `.env.example` to `.env` and set `VITE_SOLANA_RPC_URL` to your own endpoint (Helius, QuickNode, Alchemy, etc.).
+
+## Trading bot
+
+The `bot/` folder has a paper-trading bot (Alpaca) with hard safety limits and Telegram alerts and commands. See [bot/README.md](bot/README.md).

@@ -1,0 +1,67 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// Load bot/.env without extra dependencies. Real environment variables win.
+function loadEnvFile(path: string) {
+  if (!existsSync(path)) return;
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*(#.*)?$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+}
+loadEnvFile(fileURLToPath(new URL("../.env", import.meta.url)));
+
+function req(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`Missing ${name} in bot/.env (see .env.example)`);
+  return v;
+}
+function num(name: string, fallback: number): number {
+  const v = process.env[name];
+  if (!v) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${v}"`);
+  return n;
+}
+
+export interface Limits {
+  maxPositionUsd: number;
+  maxOpenPositions: number;
+  dailyLossLimitUsd: number;
+  stopLossPct: number;
+  takeProfitPct: number;
+}
+
+export function loadConfig() {
+  const mode = (process.env.ALPACA_MODE || "paper").toLowerCase();
+  if (mode !== "paper" && mode !== "live") throw new Error(`ALPACA_MODE must be paper or live`);
+  if (mode === "live" && process.env.ALLOW_LIVE !== "yes") {
+    throw new Error("Live trading is locked. Set ALLOW_LIVE=yes only after weeks of paper results you trust.");
+  }
+  const limits: Limits = {
+    maxPositionUsd: num("MAX_POSITION_USD", 1000),
+    maxOpenPositions: num("MAX_OPEN_POSITIONS", 3),
+    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 200),
+    stopLossPct: num("STOP_LOSS_PCT", 1),
+    takeProfitPct: num("TAKE_PROFIT_PCT", 2),
+  };
+  return {
+    mode: mode as "paper" | "live",
+    alpaca: {
+      keyId: req("ALPACA_KEY_ID"),
+      secret: req("ALPACA_SECRET_KEY"),
+      tradingUrl: mode === "live" ? "https://api.alpaca.markets" : "https://paper-api.alpaca.markets",
+      dataUrl: "https://data.alpaca.markets",
+    },
+    telegram: process.env.TELEGRAM_BOT_TOKEN
+      ? { token: process.env.TELEGRAM_BOT_TOKEN, chatId: process.env.TELEGRAM_CHAT_ID || "" }
+      : null,
+    symbols: (process.env.SYMBOLS || "SPY,QQQ")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean),
+    limits,
+  };
+}
+
+export type Config = ReturnType<typeof loadConfig>;
