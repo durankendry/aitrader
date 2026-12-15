@@ -60,6 +60,11 @@ export function loadConfig() {
       .split(",")
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean),
+    // Crypto trades 24/7. Leave CRYPTO_SYMBOLS empty to turn crypto off.
+    cryptoSymbols: (process.env.CRYPTO_SYMBOLS ?? "BTC/USD,ETH/USD,SOL/USD")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean),
     limits,
   };
 }

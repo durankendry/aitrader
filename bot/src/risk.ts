@@ -33,6 +33,17 @@ export function sharesFor(price: number, limits: Limits, buyingPower: number): n
   return Math.max(0, Math.floor(budget / price));
 }
 
+/** Crypto quantity (fractional, 6 decimals), same caps. Returns 0 under Alpaca's ~$10 practical minimum. */
+export function cryptoQtyFor(price: number, limits: Limits, buyingPower: number): number {
+  if (!(price > 0)) return 0;
+  const budget = Math.min(limits.maxPositionUsd, buyingPower * 0.95);
+  if (budget < 10) return 0;
+  return Math.floor((budget / price) * 1e6) / 1e6;
+}
+
+/** Positions report crypto as "BTCUSD"; config uses "BTC/USD". Compare with this. */
+export const normSymbol = (s: string) => s.replace("/", "").toUpperCase();
+
 /** Exit reason for an open position from stop-loss / take-profit, or null to keep it. */
 export function exitReason(p: Position, limits: Limits): string | null {
   if (!(p.avgEntry > 0)) return null;

@@ -4,14 +4,15 @@ A day-trading bot that trades stocks on an **Alpaca paper account** (fake money)
 
 ## What it does
 
-- Every minute during market hours it checks each symbol in `SYMBOLS` on 5-minute bars.
+- Every minute during market hours it checks each stock in `SYMBOLS` on 5-minute bars.
+- **Crypto runs 24/7**, nights and weekends included: `CRYPTO_SYMBOLS` (default BTC/USD, ETH/USD, SOL/USD) uses the same strategy and limits. Crypto positions are not sold at the stock market close. Set `CRYPTO_SYMBOLS=` (empty) to turn it off.
 - **Test strategy:** buys when the 9-bar EMA crosses above the 21-bar EMA, sells when it crosses back below. It is there to prove the system works on paper, not to make money.
 - **Safety limits (plain code, not AI):**
   - at most `MAX_POSITION_USD` per symbol and `MAX_OPEN_POSITIONS` at once
   - sells a position at `STOP_LOSS_PCT` down or `TAKE_PROFIT_PCT` up
   - after losing `DAILY_LOSS_LIMIT_USD` in a day it sells everything and stops
   - no new trades in the first 15 or last 30 minutes of the session
-  - sells everything 10 minutes before the close (no overnight holds)
+  - sells all stock positions 10 minutes before the close (no overnight stock holds)
   - live trading is refused unless you set both `ALPACA_MODE=live` and `ALLOW_LIVE=yes`
 - **Telegram:** a message on every buy and sell, a summary after the close, and these commands:
   - `/status`: account, today's P&L, open positions
@@ -56,7 +57,7 @@ You should see your paper balance in PowerShell and a ✅ message on your phone.
 npm start
 ```
 
-Leave the window open. It waits quietly while the market is closed (9:30 AM to 4:00 PM Eastern on trading days). Press Ctrl+C to stop it.
+Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00 PM Eastern on trading days. Press Ctrl+C to stop it.
 
 `.env` holds your keys. It is ignored by git, so it never gets uploaded. Never paste it anywhere.
 

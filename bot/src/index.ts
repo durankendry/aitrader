@@ -2,7 +2,7 @@
 // enforces hard safety limits, and reports to Telegram.
 import { Alpaca, type Order } from "./alpaca.ts";
 import { loadConfig } from "./config.ts";
-import { blockReason, dayPnl, exitReason, sharesFor, type BotState } from "./risk.ts";
+import { blockReason, cryptoQtyFor, dayPnl, exitReason, normSymbol, sharesFor, type BotState } from "./risk.ts";
 import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
 
@@ -72,31 +72,30 @@ async function handleCommand(text: string) {
 async function tick() {
   const clock = await alpaca.clock();
   const day = clock.now.toISOString().slice(0, 10);
-  if (!clock.isOpen) {
-    if (lastSummaryDay !== day && flattenedForDay === day) {
-      lastSummaryDay = day;
-      await notify(`📊 Close summary\n${await statusText()}`);
-    }
-    return;
+  const stocks = new Set(cfg.symbols.map(normSymbol));
+  const cryptos = new Map(cfg.cryptoSymbols.map((s) => [normSymbol(s), s]));
+  const isCrypto = (sym: string) => cryptos.has(normSymbol(sym));
+
+  if (!clock.isOpen && lastSummaryDay !== day && flattenedForDay === day) {
+    lastSummaryDay = day;
+    await notify(`📊 Stock market close summary\n${await statusText()}`);
   }
-  const minutesToClose = (clock.nextClose.getTime() - clock.now.getTime()) / 60_000;
+  const minutesToClose = clock.isOpen ? (clock.nextClose.getTime() - clock.now.getTime()) / 60_000 : 0;
   const openTime = new Date(clock.nextClose.getTime() - 390 * 60_000); // regular session is 6.5h
-  const minutesSinceOpen = (clock.now.getTime() - openTime.getTime()) / 60_000;
+  const minutesSinceOpen = clock.isOpen ? (clock.now.getTime() - openTime.getTime()) / 60_000 : 0;
+  const stocksActive = clock.isOpen && minutesToClose > 10;
+  if (!stocksActive && cryptos.size === 0) return;
 
-  // Day trading: never hold overnight.
-  if (minutesToClose <= 10) {
-    if (flattenedForDay !== day) {
-      flattenedForDay = day;
-      const positions = await alpaca.positions();
-      if (positions.length) {
-        await alpaca.closeAll();
-        await notify(`🔔 Closing ${positions.length} position(s) before the bell.`);
-      }
-    }
-    return;
+  let [acct, positions] = await Promise.all([alpaca.account(), alpaca.positions()]);
+
+  // Day trading stocks: never hold them overnight. Crypto positions are left alone.
+  if (clock.isOpen && minutesToClose <= 10 && flattenedForDay !== day) {
+    flattenedForDay = day;
+    const stockPositions = positions.filter((p) => !isCrypto(p.symbol));
+    for (const p of stockPositions) await alpaca.closePosition(p.symbol);
+    if (stockPositions.length) await notify(`🔔 Closing ${stockPositions.length} stock position(s) before the bell.`);
+    positions = positions.filter((p) => isCrypto(p.symbol));
   }
-
-  const [acct, positions] = await Promise.all([alpaca.account(), alpaca.positions()]);
 
   // Daily loss limit trips a halt and closes everything.
   if (!state.halted && dayPnl(acct) <= -cfg.limits.dailyLossLimitUsd) {
@@ -109,33 +108,43 @@ async function tick() {
     return;
   }
 
+  const barsFor = (sym: string) => (isCrypto(sym) ? alpaca.cryptoBars(cryptos.get(normSymbol(sym))!) : alpaca.bars(sym));
+
   // Exits: stop-loss / take-profit, then strategy sell signals.
   const held = new Set<string>();
   for (const p of positions) {
+    const crypto = isCrypto(p.symbol);
+    held.add(normSymbol(p.symbol));
+    if (!crypto && !stocksActive) continue;
     const why = exitReason(p, cfg.limits);
-    if (why) {
-      await reportFill(await alpaca.closePosition(p.symbol), why);
-      continue;
-    }
-    held.add(p.symbol);
-    if (cfg.symbols.includes(p.symbol) && emaCrossSignal(await alpaca.bars(p.symbol)) === "sell") {
-      await reportFill(await alpaca.closePosition(p.symbol), "EMA crossed down.");
-      held.delete(p.symbol);
+    const tracked = crypto || stocks.has(normSymbol(p.symbol));
+    const signalSell = !why && tracked && emaCrossSignal(await barsFor(p.symbol)) === "sell";
+    if (why || signalSell) {
+      await reportFill(await alpaca.closePosition(p.symbol), why ?? "EMA crossed down.");
+      held.delete(normSymbol(p.symbol));
     }
   }
 
-  // Entries.
+  // Entries: crypto any time, stocks only inside the regular session window.
   let openCount = held.size;
-  for (const symbol of cfg.symbols) {
-    if (held.has(symbol)) continue;
-    const block = blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen);
-    if (block) return;
-    const bars = await alpaca.bars(symbol);
+  const candidates = [...cfg.cryptoSymbols, ...(stocksActive ? cfg.symbols : [])];
+  for (const symbol of candidates) {
+    if (held.has(normSymbol(symbol))) continue;
+    const crypto = isCrypto(symbol);
+    const block = crypto
+      ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity)
+      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen);
+    if (block) continue;
+    const bars = await barsFor(symbol);
     if (emaCrossSignal(bars) !== "buy") continue;
-    const qty = sharesFor(bars[bars.length - 1].c, cfg.limits, acct.buyingPower);
-    if (qty < 1) continue;
-    await reportFill(await alpaca.submitMarket(symbol, qty, "buy"), "EMA crossed up.");
+    const price = bars[bars.length - 1].c;
+    const qty = crypto
+      ? cryptoQtyFor(price, cfg.limits, acct.buyingPower)
+      : sharesFor(price, cfg.limits, acct.buyingPower);
+    if (!(qty > 0)) continue;
+    await reportFill(await alpaca.submitMarket(symbol, qty, "buy", crypto), "EMA crossed up.");
     openCount++;
+    acct = await alpaca.account();
   }
 }
 
@@ -162,5 +171,5 @@ async function commandLoop() {
   }
 }
 
-await notify(`🤖 AItrader started (${cfg.mode}). Watching ${cfg.symbols.join(", ")}. Send /help for commands.`);
+await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
 await Promise.all([tradingLoop(), commandLoop()]);

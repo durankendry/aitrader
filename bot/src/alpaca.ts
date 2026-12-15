@@ -58,17 +58,23 @@ export class Alpaca {
     return (r.bars ?? []).slice(-limit);
   }
 
-  submitMarket(symbol: string, qty: number, side: "buy" | "sell"): Promise<Order> {
+  async cryptoBars(symbol: string, timeframe = "5Min", limit = 60): Promise<Bar[]> {
+    const q = new URLSearchParams({ symbols: symbol, timeframe, limit: String(limit), sort: "desc" });
+    const r = await this.call<{ bars: Record<string, Bar[]> }>(this.cfg.dataUrl, `/v1beta3/crypto/us/bars?${q}`);
+    return (r.bars?.[symbol] ?? []).slice().reverse();
+  }
+
+  submitMarket(symbol: string, qty: number, side: "buy" | "sell", crypto = false): Promise<Order> {
     return this.trade<Order>("/v2/orders", {
       method: "POST",
-      body: JSON.stringify({ symbol, qty: String(qty), side, type: "market", time_in_force: "day" }),
+      body: JSON.stringify({ symbol, qty: String(qty), side, type: "market", time_in_force: crypto ? "gtc" : "day" }),
     });
   }
 
   getOrder(id: string): Promise<Order> { return this.trade<Order>(`/v2/orders/${id}`); }
 
   closePosition(symbol: string): Promise<Order> {
-    return this.trade<Order>(`/v2/positions/${encodeURIComponent(symbol)}`, { method: "DELETE" });
+    return this.trade<Order>(`/v2/positions/${encodeURIComponent(symbol.replace("/", ""))}`, { method: "DELETE" });
   }
 
   async closeAll(): Promise<void> {

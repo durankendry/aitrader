@@ -43,3 +43,10 @@ test("stop-loss and take-profit", () => {
   assert.match(exitReason(pos(100, 102.5), limits)!, /take-profit/);
   assert.equal(exitReason(pos(100, 100.5), limits), null);
 });
+
+test("crypto sizing is fractional and capped", async () => {
+  const { cryptoQtyFor, normSymbol } = await import("../src/risk.ts");
+  assert.equal(cryptoQtyFor(100_000, limits, 50_000), 0.01);
+  assert.equal(cryptoQtyFor(100_000, limits, 5), 0);
+  assert.equal(normSymbol("BTC/USD"), "BTCUSD");
+});

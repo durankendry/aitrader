@@ -10,6 +10,10 @@ console.log(`Alpaca ${cfg.mode.toUpperCase()} OK. Equity $${acct.equity.toFixed(
 console.log(`Market is ${clock.isOpen ? "OPEN" : "closed"}. Next open ${clock.nextOpen.toLocaleString()}.`);
 const bars = await alpaca.bars(cfg.symbols[0]);
 console.log(`Market data OK: ${bars.length} recent 5-min bars for ${cfg.symbols[0]}.`);
+if (cfg.cryptoSymbols.length) {
+  const cb = await alpaca.cryptoBars(cfg.cryptoSymbols[0]);
+  console.log(`Crypto data OK: ${cb.length} recent 5-min bars for ${cfg.cryptoSymbols[0]}, last $${cb.at(-1)?.c ?? "?"}.`);
+}
 if (cfg.telegram?.chatId) {
   await new Telegram(cfg.telegram.token, cfg.telegram.chatId).send("✅ AItrader is connected. Send /help for commands.");
   console.log("Telegram test message sent. Check your phone.");
