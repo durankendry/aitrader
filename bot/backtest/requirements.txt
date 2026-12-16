@@ -1,0 +1,6 @@
+# Strategy tester + scorecard (Python). Pinned so a bad upstream release can't sneak in.
+vectorbt==1.2.2
+quantstats==0.0.86
+pandas==3.1.2
+numpy==2.5.5
+requests==2.34.2
