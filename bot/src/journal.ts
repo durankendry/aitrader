@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface TradeRecord {
-  bot: "stocks" | "crypto" | "options" | "pump";
+  bot: "stocks" | "eu" | "crypto" | "options" | "pump";
   symbol: string;
   account: "paper" | "live" | "practice";
   strategy: string;
@@ -142,7 +142,7 @@ ${t.entryReason}
 
 /** Builds the day's journal note from all of its trades. Exported for tests. */
 export function dailyNote(day: string, rows: Row[]): string {
-  const bots = ["stocks", "crypto", "options", "pump"] as const;
+  const bots = ["stocks", "eu", "crypto", "options", "pump"] as const;
   const lines: string[] = [
     "---",
     "type: bot-journal",
