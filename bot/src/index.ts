@@ -13,7 +13,7 @@ import { NewsScanner } from "./news/scanner.ts";
 import { OptionsTrader } from "./options/trader.ts";
 import type { Position } from "./alpaca.ts";
 import { Office, officeConfigFromEnv } from "./office/office.ts";
-import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain, type KenaiContext, type Review } from "./office/chain.ts";
+import { analystTicket, coolingOff, kenaiReview, loadDeskMemory, recordExit, runChain, saveDeskMemory, type KenaiContext, type Review } from "./office/chain.ts";
 import type { AgentId, Ticket } from "./office/types.ts";
 import type { Limits } from "./config.ts";
 import { SwingTrader } from "./swing/trader.ts";
@@ -41,7 +41,10 @@ const euPendingSell = new Map<string, { orderId: string; p: Position; why: strin
 const STRATEGY = "EMA 9/21 crossover (test)";
 // KenAI: every new trade walks the chain of command (see office/chain.ts); the office view streams it.
 const office = new Office(officeConfigFromEnv(), cfg.mode);
-const deskMemory = newDeskMemory();
+// The Head Trader's memory (losses today, recent exits) is saved so a restart can't reset a cool-off.
+const DESK_FILE = process.env.DESK_STATE_FILE || "D:\\obsid\\data\\office\\desk.json";
+const deskMemory = loadDeskMemory(DESK_FILE);
+let coolNoticeDay = "";
 // Live tab: closed trades from every bot (they all write to the journal) and account balances.
 Journal.onRecord((r) => office.trade(closeFromRecord(r)));
 const live = new LiveFeed(office);
@@ -51,6 +54,7 @@ function journalClose(p: Position, exitPrice: number | null, why: string, approx
   const sym = normSymbol(p.symbol);
   const exit = exitPrice && exitPrice > 0 ? exitPrice : p.price;
   recordExit(deskMemory, sym, (exit - p.avgEntry) * p.qty, new Date()); // Head Trader cools off after losses
+  saveDeskMemory(deskMemory, DESK_FILE);
   office.say("auditor", `Closed ${p.symbol} on the books (${why}).`);
   const crypto = cryptoSet.has(sym);
   const eu = euSet.has(sym);
@@ -200,6 +204,21 @@ async function euBuy(symbol: string, qty: number, px: number, ticketId: number):
   entryTimes.set(normSymbol(symbol), new Date());
   await notifyAs("execution")(`🟢 Bought ${filled} ${symbol} @ $${avg.toFixed(2)} (EU pre-market). Ticket #${ticketId}.`);
   return `${filled} @ $${avg.toFixed(2)}${o.status === "filled" ? "" : " (part filled, rest canceled)"}`;
+}
+
+/** One-line "I'm alive" for the hourly heartbeat. */
+function heartbeatText(): string {
+  const stocks = state.halted
+    ? `⛔ stopped (${state.haltReason ?? "by you"})`
+    : coolingOff(deskMemory)
+      ? "🧊 cooling off after losses, no buys until tomorrow"
+      : "watching for a buy signal";
+  const lines = [`💓 AItrader running (${cfg.mode}). Stocks/crypto: ${stocks}.`, `🏢 ${office.standup()}`];
+  if (pump) {
+    const p = pump.snapshot();
+    lines.push(`🚀 Pump.fun (${p.mode}): ${p.paused ? "paused" : "hunting"}, ${p.positions.length} open, today ${p.dayPnl >= 0 ? "+" : ""}${p.dayPnl.toFixed(4)} SOL.`);
+  }
+  return lines.join("\n");
 }
 
 async function statusText(): Promise<string> {
@@ -466,6 +485,13 @@ async function tick() {
       update: (t, agent, text) => {
         office.ticket(t, agent, text);
         if (t.state === "rejected") log(`Ticket #${t.id} rejected by ${agent}: ${t.stamps.at(-1)?.note}`);
+        const day = new Date().toISOString().slice(0, 10);
+        if (t.state === "rejected" && agent === "headtrader" && coolingOff(deskMemory) && coolNoticeDay !== day) {
+          coolNoticeDay = day; // once a day, so a quiet bot is never a mystery
+          void notifyAs("headtrader")(
+            `🧊 Stocks and crypto are cooling off: ${t.stamps.at(-1)?.note}. No new stock or crypto buys until tomorrow (UTC). Pump.fun, options and swing keep their own rules.`,
+          );
+        }
       },
     });
     if (done.state !== "filled") continue;
@@ -559,4 +585,10 @@ if (cfg.pump.enabled) {
   await pump.start();
 }
 live.start(Number(process.env.LIVE_POLL_SEC) || 15);
+// Heartbeat: a short Telegram note every HEARTBEAT_MIN minutes (default 60, "off" turns it off),
+// so a quiet bot is clearly alive and you can see why it isn't trading.
+const heartbeatMin = (process.env.HEARTBEAT_MIN || "60").toLowerCase() === "off" ? 0 : Number(process.env.HEARTBEAT_MIN) || 60;
+if (heartbeatMin > 0 && tg) {
+  setInterval(() => void tg.send(heartbeatText()).catch(() => undefined), heartbeatMin * 60_000).unref();
+}
 await Promise.all([tradingLoop(), commandLoop()]);

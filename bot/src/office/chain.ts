@@ -2,6 +2,8 @@
 //   Scout -> Analyst -> Head Trader -> Risk Officer -> Kenai or the CEO -> Execution -> Auditor
 // Every desk is plain rules (no AI yet). The Risk Officer is risk.ts and nothing here can skip it:
 // it is asked again right before Execution places the order.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Limits } from "../config.ts";
 import type { AgentId, Approver, Ticket } from "./types.ts";
 
@@ -21,6 +23,40 @@ export const HEAD_TRADER_RULES = { maxLossesPerDay: 2, cooldownMin: 30 };
 
 export function newDeskMemory(day = ""): DeskMemory {
   return { day, lossesToday: 0, lastExit: new Map() };
+}
+
+/** True while the Head Trader is sitting out the rest of the day after too many losses. */
+export function coolingOff(mem: DeskMemory, now = new Date(), rules = HEAD_TRADER_RULES): boolean {
+  return mem.day === now.toISOString().slice(0, 10) && mem.lossesToday >= rules.maxLossesPerDay;
+}
+
+/**
+ * Saves the Head Trader's memory so a restart can't wipe a cool-off. Never throws:
+ * a failed save is logged and trading rules still apply for the running bot.
+ */
+export function saveDeskMemory(mem: DeskMemory, file: string) {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ day: mem.day, lossesToday: mem.lossesToday, lastExit: Object.fromEntries(mem.lastExit) }));
+  } catch (e) {
+    console.log(`Desk memory save failed: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** Loads the saved memory; a missing or broken file means a fresh desk. */
+export function loadDeskMemory(file: string): DeskMemory {
+  try {
+    if (!existsSync(file)) return newDeskMemory();
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { day?: string; lossesToday?: number; lastExit?: Record<string, number> };
+    return {
+      day: String(raw.day ?? ""),
+      lossesToday: Number(raw.lossesToday) || 0,
+      lastExit: new Map(Object.entries(raw.lastExit ?? {}).map(([k, v]) => [k, Number(v)])),
+    };
+  } catch (e) {
+    console.log(`Desk memory load failed, starting fresh: ${e instanceof Error ? e.message : e}`);
+    return newDeskMemory();
+  }
 }
 
 /** Called when a position closes so the Head Trader can cool off after losses. */
