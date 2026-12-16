@@ -3,7 +3,10 @@ import type { Config } from "./config.ts";
 
 export interface Bar { t: string; o: number; h: number; l: number; c: number; v: number }
 export interface Account { equity: number; lastEquity: number; buyingPower: number; tradingBlocked: boolean }
-export interface Position { symbol: string; qty: number; avgEntry: number; price: number; unrealizedPl: number }
+export interface Position { symbol: string; qty: number; avgEntry: number; price: number; unrealizedPl: number; assetClass?: string }
+export interface NewsItem { id: number; headline: string; summary: string; source: string; url: string | null; symbols: string[]; created_at: string }
+export interface StockSnap { price: number; prevClose: number; dayChangePct: number }
+export interface OptionSnap { symbol: string; bid: number; ask: number; delta: number | null; iv: number | null }
 export interface Clock { isOpen: boolean; nextOpen: Date; nextClose: Date; now: Date }
 export interface Order { id: string; symbol: string; side: string; qty: string; status: string; filled_avg_price: string | null }
 
@@ -43,6 +46,7 @@ export class Alpaca {
       avgEntry: Number(p.avg_entry_price),
       price: Number(p.current_price),
       unrealizedPl: Number(p.unrealized_pl),
+      assetClass: p.asset_class,
     }));
   }
 
@@ -84,6 +88,57 @@ export class Alpaca {
     const first = (h.equity ?? []).find((e) => e != null && e > 0);
     return first ? currentEquity - first : 0;
   }
+
+  /** Newest market news since `since` (Alpaca News API, Benzinga source). */
+  async news(since: Date, limit = 50): Promise<NewsItem[]> {
+    const q = new URLSearchParams({ start: since.toISOString(), limit: String(limit), sort: "desc", exclude_contentless: "false" });
+    const r = await this.call<{ news: NewsItem[] | null }>(this.cfg.dataUrl, `/v1beta1/news?${q}`);
+    return r.news ?? [];
+  }
+
+  /** Latest price and today's % change for stocks (IEX feed). Unknown symbols are left out. */
+  async stockSnapshots(symbols: string[]): Promise<Record<string, StockSnap>> {
+    if (symbols.length === 0) return {};
+    const q = new URLSearchParams({ symbols: symbols.join(","), feed: "iex" });
+    type Raw = { latestTrade?: { p: number }; dailyBar?: { c: number }; prevDailyBar?: { c: number } };
+    const r = await this.call<Record<string, Raw | null>>(this.cfg.dataUrl, `/v2/stocks/snapshots?${q}`);
+    const out: Record<string, StockSnap> = {};
+    for (const [sym, s] of Object.entries(r ?? {})) {
+      const price = s?.latestTrade?.p ?? s?.dailyBar?.c;
+      const prev = s?.prevDailyBar?.c;
+      if (!price || !prev) continue;
+      out[sym] = { price, prevClose: prev, dayChangePct: ((price - prev) / prev) * 100 };
+    }
+    return out;
+  }
+
+  /** Option chain snapshots for one underlying (free "indicative" feed). */
+  async optionChain(underlying: string, f: { type: "call" | "put"; expGte: string; expLte: string; strikeGte: number; strikeLte: number }): Promise<OptionSnap[]> {
+    const q = new URLSearchParams({
+      feed: "indicative", type: f.type, limit: "500",
+      expiration_date_gte: f.expGte, expiration_date_lte: f.expLte,
+      strike_price_gte: f.strikeGte.toFixed(2), strike_price_lte: f.strikeLte.toFixed(2),
+    });
+    type Raw = { latestQuote?: { ap?: number; bp?: number }; greeks?: { delta?: number }; impliedVolatility?: number };
+    const r = await this.call<{ snapshots?: Record<string, Raw> }>(this.cfg.dataUrl, `/v1beta1/options/snapshots/${underlying}?${q}`);
+    return Object.entries(r.snapshots ?? {}).map(([symbol, s]) => ({
+      symbol,
+      bid: s.latestQuote?.bp ?? 0,
+      ask: s.latestQuote?.ap ?? 0,
+      delta: s.greeks?.delta ?? null,
+      iv: s.impliedVolatility ?? null,
+    }));
+  }
+
+  /** Whole-contract limit order for an option (day only, as Alpaca requires). */
+  submitOptionLimit(symbol: string, qty: number, side: "buy" | "sell", limitPrice: number): Promise<Order> {
+    return this.trade<Order>("/v2/orders", {
+      method: "POST",
+      body: JSON.stringify({ symbol, qty: String(Math.floor(qty)), side, type: "limit", limit_price: limitPrice.toFixed(2), time_in_force: "day" }),
+    });
+  }
+
+  cancelOrder(id: string): Promise<void> { return this.trade(`/v2/orders/${id}`, { method: "DELETE" }); }
 
   getOrder(id: string): Promise<Order> { return this.trade<Order>(`/v2/orders/${id}`); }
 

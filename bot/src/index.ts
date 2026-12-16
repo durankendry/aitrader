@@ -9,6 +9,8 @@ import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
 import { PumpTrader } from "./pump/trader.ts";
 import { Journal } from "./journal.ts";
+import { NewsScanner } from "./news/scanner.ts";
+import { OptionsTrader } from "./options/trader.ts";
 import type { Position } from "./alpaca.ts";
 
 const cfg = loadConfig();
@@ -16,6 +18,8 @@ const alpaca = new Alpaca(cfg.alpaca);
 const tg = cfg.telegram?.chatId ? new Telegram(cfg.telegram.token, cfg.telegram.chatId) : null;
 const state: BotState = { halted: false };
 let pump: PumpTrader | null = null;
+let news: NewsScanner | null = null;
+let options: OptionsTrader | null = null;
 const journal = Journal.fromEnv();
 const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
 const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
@@ -94,7 +98,24 @@ async function handleCommand(text: string) {
     case "status":
     case "positions":
       await tg?.send(await statusText());
+      if (options) await tg?.send(await options.status());
       return pump && tg?.send(pump.status());
+    case "news":
+      return tg?.send(news ? news.status() : "News scanner is off (NEWS_ENABLED=no).");
+    case "newsoff":
+      if (news) news.paused = true;
+      return notify("🔕 News alerts paused. /newson turns them back on.");
+    case "newson":
+      if (news) news.paused = false;
+      return notify("📰 News alerts on.");
+    case "options":
+      return tg?.send(options ? await options.status() : "Options bot is off (OPTIONS_ENABLED=no).");
+    case "optionsstop":
+      if (options) options.halted = true;
+      return notify("⛔ Options: no new trades. Open options still follow their stop, target and close-out.");
+    case "optionsstart":
+      if (options) options.halted = false;
+      return notify("▶️ Options: trading news again.");
     case "pump":
       return tg?.send(pump ? pump.status() : "Pump.fun trading is off (PUMP_ENABLED=no).");
     case "pumpstop":
@@ -108,12 +129,14 @@ async function handleCommand(text: string) {
       return notify("🧯 Pump.fun: sold all coins.");
     case "stop":
       if (pump) pump.paused = true;
+      if (options) options.halted = true;
       state.halted = true;
       state.haltReason = "stopped from phone";
       return notify("⛔ Stopped. No new trades. Open positions are kept; send /flatten to sell everything.");
     case "start":
     case "resume":
       if (pump) pump.paused = false;
+      if (options) options.halted = false;
       state.halted = false;
       state.haltReason = undefined;
       return notify("▶️ Resumed. The bot may open new trades again.");
@@ -123,11 +146,17 @@ async function handleCommand(text: string) {
       state.haltReason = "flattened from phone";
       if (pump) pump.paused = true;
       await pump?.sellAll();
+      if (options) {
+        options.halted = true;
+        await options.closeAll("sell-everything from phone (/flatten)");
+      }
       await closeAllAndJournal("sell-everything from phone (/flatten)");
       return notify("🧯 Cancelled all orders, sold all positions, and stopped. Send /start to resume.");
     default:
       return tg?.send(
         "Commands:\n/status – account and positions\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop\n" +
+          "/news – latest scored headlines\n/newsoff · /newson – pause or resume news alerts\n" +
+          "/options – options paper bot\n/optionsstop · /optionsstart – options on or off\n" +
           "/pump – pump.fun status\n/pumpstop – no new pump.fun buys\n/pumpstart – resume pump.fun\n/pumpsell – sell all pump.fun coins",
       );
   }
@@ -244,6 +273,18 @@ async function commandLoop() {
 }
 
 await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
+if (cfg.news.enabled) {
+  news = new NewsScanner(alpaca, cfg.news, notify);
+  if (cfg.options.enabled) {
+    options = new OptionsTrader(new Alpaca(cfg.options.alpaca), cfg.options, notify, journal);
+    const o = options;
+    news.onAlert((a) => o.onNews(a));
+    await o.start();
+  }
+  await news.start();
+} else if (cfg.options.enabled) {
+  log("Options bot needs the news scanner: set NEWS_ENABLED=yes. Options stay off.");
+}
 if (cfg.pump.enabled) {
   pump = new PumpTrader(cfg.pump, notify, journal);
   await pump.start();

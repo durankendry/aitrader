@@ -15,7 +15,7 @@ A day-trading bot that trades stocks on an **Alpaca paper account** (fake money)
   - no new trades in the first 15 or last 30 minutes of the session
   - sells all stock positions 10 minutes before the close (no overnight stock holds)
   - live trading is refused unless you set both `ALPACA_MODE=live` and `ALLOW_LIVE=yes`
-- **Journal:** every closed trade goes into the Obsidian vault. Stock and crypto trades each get a note in `AIBotTrader/Journal/Trades/` using the Trade Journal Entry fields (entry, stop, exit, P&L, R multiple). Every trade, pump.fun included, is also a row in that day's `AIBotTrader/Journal/YYYY-MM-DD Bot Journal.md`, which shows win rate, P&L, exit reasons and results by hour. Raw data is kept in `D:\obsid\data\journal`. Set `JOURNAL=off` to turn it off.
+- **Journal:** every closed trade goes into the Obsidian vault. Stock and crypto trades each get a note in `AIBotTrader/Journal/Trades/` using the Trade Journal Entry fields (entry, stop, exit, P&L, R multiple). Every trade, options and pump.fun included, is also a row in that day's `AIBotTrader/Journal/YYYY-MM-DD Bot Journal.md`, which shows win rate, P&L, exit reasons and results by hour. Raw data is kept in `D:\obsid\data\journal`. Set `JOURNAL=off` to turn it off.
 - **Telegram:** a message on every buy and sell, a summary after the close, and these commands:
   - `/status`: account, today's P&L, open positions
   - `/stop`: no new trades (keeps open positions)
@@ -70,6 +70,20 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 - Secrets: `scripts\secure-setup.ps1` moves `.env` and wallet files into `D:\obsid\secrets` (locked to your account). The bot reads `D:\obsid\secrets\aitrader.env` (or `AITRADER_SECRETS`) after `bot/.env`.
 - Logs: everything the bot prints is also written to `D:\obsid\data\logs\bot\bot-YYYY-MM-DD.log` (`LOG_DIR` to change, `LOG_DIR=off` to disable).
 - Code: `src/index.ts` (main loop and commands), `src/risk.ts` (limits), `src/strategy.ts`, `src/alpaca.ts`, `src/telegram.ts`
+
+## News scanner
+
+Optional (`NEWS_ENABLED=yes`). Every minute it reads Alpaca's free news feed (your normal Alpaca keys), scores each headline with plain keyword rules ("beats estimates" +3, "raises guidance" +3, "FDA approves" +4, "downgrade" -2, "SEC investigation" -3, and so on), and checks how the stock is moving today. It texts you headlines scoring ±3 or more when the stock is already moving 1%+ the same way ("✅ moving"), plus any scored headline on your watchlist (⭐). At most 8 texts an hour. Every scored headline is logged in `AIBotTrader/News/YYYY-MM-DD News.md` in the vault.
+
+Telegram: `/news` last 5 headlines, `/newsoff` and `/newson` pause or resume texts.
+
+## Options paper bot
+
+Optional (`OPTIONS_ENABLED=yes`, needs the news scanner on). **Paper only**: there is no live switch. When the news scanner finds a strong, confirmed headline on one of `OPTIONS_SYMBOLS` (liquid names like SPY, AAPL, NVDA), it buys one near-the-money call (bullish) or put (bearish), 1 to 10 days to expiry, delta 0.30 to 0.60, tight bid/ask spread, $150 or less. It sells at -30%, +50%, or 15 minutes before the close, whichever comes first. At most 2 trades and $100 loss a day, one position at a time, one trade per stock per day, and no entries in the first 15 minutes or last hour.
+
+It runs on a **second Alpaca paper account** so its bigger paper dollars never trip the stock bot's $0.60 daily stop. In the Alpaca dashboard, open the account menu (top left), choose **Open New Paper Account**, generate API keys there, and put them in `D:\obsid\secrets\aitrader.env` as `OPTIONS_ALPACA_KEY_ID` and `OPTIONS_ALPACA_SECRET_KEY`. Trades are journaled in the vault like the others.
+
+Telegram: `/options` status, `/optionsstop` no new trades, `/optionsstart` resume. `/stop` and `/flatten` also cover options.
 
 ## Pump.fun (high risk)
 

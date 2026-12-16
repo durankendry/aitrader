@@ -27,6 +27,9 @@ function num(name: string, fallback: number): number {
   return n;
 }
 
+const list = (v: string) => v.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+const yes = (name: string, fallback = "no") => (process.env[name] || fallback).toLowerCase() === "yes";
+
 export interface Limits {
   riskPerTradeUsd: number;
   maxTradesPerDay: number;
@@ -76,6 +79,22 @@ export function loadConfig() {
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean),
     limits,
+    news: {
+      enabled: yes("NEWS_ENABLED"),
+      pollSec: num("NEWS_POLL_SEC", 60),
+      minScore: num("NEWS_MIN_SCORE", 3),
+      minMovePct: num("NEWS_MIN_MOVE_PCT", 1),
+      maxSymbols: num("NEWS_MAX_SYMBOLS", 3),
+      maxAlertsPerHour: num("NEWS_MAX_ALERTS_PER_HOUR", 8),
+      confirmedOnly: yes("NEWS_CONFIRMED_ONLY", "yes"),
+      watchlist: list(process.env.NEWS_WATCHLIST ?? process.env.SYMBOLS ?? "SPY,QQQ"),
+      dir:
+        (process.env.NEWS_DIR || "").toLowerCase() === "off"
+          ? null
+          : process.env.NEWS_DIR || (existsSync("D:\\obsid\\Kenai Vault") ? "D:\\obsid\\Kenai Vault\\AIBotTrader\\News" : null),
+    },
+    // Options run on a SECOND Alpaca paper account (its own keys) so they never touch the stock bot's limits.
+    options: optionsConfig(),
     pump: {
       enabled: (process.env.PUMP_ENABLED || "no").toLowerCase() === "yes",
       mode: ((process.env.PUMP_MODE || "practice").toLowerCase() === "live" ? "live" : "practice") as "practice" | "live",
@@ -109,6 +128,44 @@ export function loadConfig() {
         dumpPct: num("PUMP_DUMP_PCT", 12),
         maxHoldMin: num("PUMP_MAX_HOLD_MIN", 4),
       },
+    },
+  };
+}
+
+function optionsConfig() {
+  const enabled = yes("OPTIONS_ENABLED");
+  const keyId = process.env.OPTIONS_ALPACA_KEY_ID || "";
+  const secret = process.env.OPTIONS_ALPACA_SECRET_KEY || "";
+  if (enabled && (!keyId || !secret)) {
+    throw new Error(
+      `OPTIONS_ENABLED=yes needs OPTIONS_ALPACA_KEY_ID and OPTIONS_ALPACA_SECRET_KEY from a second Alpaca PAPER account (put them in ${SECRETS_FILE}).`,
+    );
+  }
+  if (enabled && keyId === process.env.ALPACA_KEY_ID) {
+    throw new Error("Options must use a different paper account than the stock bot (OPTIONS_ALPACA_KEY_ID equals ALPACA_KEY_ID).");
+  }
+  return {
+    enabled,
+    // Paper only. There is no live switch for options in this version.
+    alpaca: { keyId, secret, tradingUrl: "https://paper-api.alpaca.markets", dataUrl: "https://data.alpaca.markets" },
+    symbols: list(process.env.OPTIONS_SYMBOLS || "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,META,GOOGL,AMD"),
+    limits: {
+      maxPremiumUsd: num("OPTIONS_MAX_PREMIUM_USD", 150),
+      maxContracts: num("OPTIONS_MAX_CONTRACTS", 1),
+      maxTradesPerDay: num("OPTIONS_MAX_TRADES_PER_DAY", 2),
+      maxOpen: num("OPTIONS_MAX_OPEN", 1),
+      dailyLossUsd: num("OPTIONS_DAILY_LOSS_USD", 100),
+      stopLossPct: num("OPTIONS_STOP_LOSS_PCT", 30),
+      takeProfitPct: num("OPTIONS_TAKE_PROFIT_PCT", 50),
+      minDte: num("OPTIONS_MIN_DTE", 1),
+      maxDte: num("OPTIONS_MAX_DTE", 10),
+      minDelta: num("OPTIONS_MIN_DELTA", 0.3),
+      maxDelta: num("OPTIONS_MAX_DELTA", 0.6),
+      maxSpreadPct: num("OPTIONS_MAX_SPREAD_PCT", 10),
+      minScore: num("OPTIONS_MIN_SCORE", 3),
+      minMovePct: num("OPTIONS_MIN_MOVE_PCT", 1),
+      signalMaxAgeMin: num("OPTIONS_SIGNAL_MAX_AGE_MIN", 10),
+      flatMinBeforeClose: num("OPTIONS_FLAT_MIN_BEFORE_CLOSE", 15),
     },
   };
 }
