@@ -87,6 +87,8 @@ KenAI is the bot run as a small trading company with you as CEO. Every new stock
 
 The News Analyst, Pump Scout and Options Desk show up in the office too (their Telegram messages appear as them talking). Kenai also posts a standup every 30 minutes and the close summary. All desks are rules for now; Claude can take over the Analyst, Head Trader and Kenai later without touching the Risk Officer.
 
+**Quiet is not broken:** after 2 losing stock/crypto trades in a day the Head Trader cools off until the next day (UTC) and Telegram says so once (🧊). That memory is saved in `D:\obsid\data\office\desk.json`, so restarting the bot doesn't reset it. Every hour (`HEARTBEAT_MIN`) the bot sends a 💓 note saying it is running and what it's waiting for. Run only one copy of the bot: two copies fight over Telegram ("Conflict" errors) and neither gets your commands.
+
 Telegram: `/office` shows today's ticket count; `/approve <n>` and `/veto <n>` sign off on a ticket (the number can be left out when only one is waiting).
 
 **Watch the office:** the bot streams it on `http://127.0.0.1:8787` (your PC only). Start the bot in one PowerShell window, then the dashboard in a second one:
