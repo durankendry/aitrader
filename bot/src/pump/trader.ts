@@ -7,7 +7,7 @@
 // practice mode does everything except send orders: fills are simulated at the streamed price.
 import { Connection, PublicKey } from "@solana/web3.js";
 import { exitReason, pickCoins, type HotCoin, type PumpLimits } from "./rules.ts";
-import { scanHotCoins } from "./scanner.ts";
+import { Scanner } from "./scanner.ts";
 import type { Journal } from "../journal.ts";
 
 const TRADE_URL = "https://pumpportal.fun/api/trade";
@@ -64,6 +64,7 @@ export class PumpTrader {
   private dayPnl = 0;
   private trades: number[] = [];
   private emptyScans = 0;
+  private scanner: Scanner;
   paused = false;
 
   constructor(
@@ -77,6 +78,7 @@ export class PumpTrader {
     }
     this.conn = new Connection(cfg.rpcUrl, "confirmed");
     this.practiceBalance = cfg.practiceStartSol;
+    this.scanner = new Scanner(cfg.dexes);
   }
 
   async start() {
@@ -157,10 +159,12 @@ export class PumpTrader {
   private async scan() {
     this.rollDay();
     if (!this.canBuy()) return;
-    const coins = await scanHotCoins(this.cfg.dexes);
+    const result = await this.scanner.scan();
+    if (!result) return; // backing off after a rate limit
+    const { coins, source } = result;
     this.emptyScans = coins.length ? 0 : this.emptyScans + 1;
-    if (this.emptyScans === 10) {
-      await this.notify(`⚠️ Pump.fun scanner found no coins on ${this.cfg.dexes.join(", ")} 10 times in a row. GeckoTerminal may be down or rate-limiting.`);
+    if (this.emptyScans === 12) {
+      await this.notify(`⚠️ Pump.fun scanner found no ${this.cfg.dexes.join("/")} coins 12 scans in a row. Check the PowerShell window for errors.`);
     }
     const now = Date.now();
     const picks = pickCoins(
@@ -168,7 +172,7 @@ export class PumpTrader {
       this.cfg.limits,
       (mint) => this.positions.has(mint) || now - (this.recent.get(mint) ?? 0) < 30 * 60_000,
     );
-    console.log(`${new Date().toLocaleTimeString()}  pump scan: ${coins.length} coins, ${picks.length} hot enough`);
+    console.log(`${new Date().toLocaleTimeString()}  pump scan (${source.split("?")[0]}): ${coins.length} coins, ${picks.length} hot enough`);
     for (const c of picks) {
       if (!this.canBuy()) break;
       await this.buy(c);

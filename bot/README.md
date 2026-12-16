@@ -75,7 +75,7 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 
 Optional. Day-trades hot Solana memecoins on pump.fun. Most of these coins go to zero and rugs happen within a single block; only use money you are fine losing.
 
-**How it picks coins:** every 15 seconds it scans the busiest pump.fun coins (GeckoTerminal) and buys ones with 30+ different buyers in the last 5 minutes, more buys than sells, price up 3–100% in 5 minutes, and a market cap between $8k and $2M. Busiest first, up to 3 at once, one buy every 20 seconds, 0.01 SOL each.
+**How it picks coins:** every 20 seconds it scans the busiest pump.fun coins (GeckoTerminal) and buys ones with 30+ different buyers in the last 5 minutes, more buys than sells, price up 3–100% in 5 minutes, and a market cap between $8k and $2M. Busiest first, up to 3 at once, one buy every 20 seconds, 0.01 SOL each.
 
 **How it gets out:** it streams every trade on the coins it holds and checks these on each trade:
 - one trade drops the price 12% or more: sell now (rug or dump)

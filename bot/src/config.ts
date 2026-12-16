@@ -83,7 +83,7 @@ export function loadConfig() {
       walletAddress: process.env.PUMP_WALLET_ADDRESS || "",
       rpcUrl: process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
       dexes: (process.env.PUMP_DEXES || "pump-fun,pumpswap").split(",").map((d) => d.trim()).filter(Boolean),
-      scanSec: num("PUMP_SCAN_SEC", 15),
+      scanSec: num("PUMP_SCAN_SEC", 20),
       buySlippagePct: num("PUMP_BUY_SLIPPAGE_PCT", 15),
       sellSlippagePct: num("PUMP_SELL_SLIPPAGE_PCT", 40),
       buyPriorityFeeSol: num("PUMP_BUY_PRIORITY_FEE_SOL", 0.0001),
