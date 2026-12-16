@@ -10,8 +10,12 @@ beyond reading `ALPACA_KEY_ID` / `ALPACA_SECRET_KEY` for market data.
 | `strategy_test.py` | vectorbt sweep of every parameter combo + walk-forward test on unseen days, verdict PASS/FAIL | vault `AIBotTrader/Backtests/`, `D:\obsid\data\reports\` |
 | `scorecard.py` | Grades the bot's journaled paper trades with a go-live checklist (Risk Rules) + quantstats HTML report | vault `AIBotTrader/Scorecards/`, `D:\obsid\data\reports\` |
 
-Strategies: `orb` (opening-range breakout, long only) and `ema` (the bot's current EMA
-crossover). Every trade is scored in R = profit / planned loss at the stop.
+Strategies (all long only, flat by the close): `orb` (opening-range breakout), `ema` (the
+bot's current EMA crossover), `vwap` (VWAP pullback) and `gap` (gap-and-go). Each one is also
+tried with day filters: `trend` (only after yesterday closed above its 20-day average) and
+`vol` (only on high- or low-volatility days). The walk-forward test picks the filter too.
+Every trade is scored in R = profit / planned loss at the stop. With no `--strategy` it runs
+all four and writes a summary note.
 
 ## Windows setup (PowerShell, once)
 
@@ -34,8 +38,8 @@ D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --demo   # fak
 ```powershell
 cd D:\obsid\aitrader
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\fetch_bars.py --symbols SPY,QQQ --days 365
-D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy orb
-D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy ema
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py                  # all strategies
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy vwap  # just one
 # after some paper trading days:
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\scorecard.py
 ```
