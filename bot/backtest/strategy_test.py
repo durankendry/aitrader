@@ -21,6 +21,9 @@ import sys
 import zlib
 from datetime import date
 
+if sys.version_info >= (3, 15):
+    sys.exit("vectorbt doesn't support Python 3.15 yet. Use the backtest venv: see bot/backtest/README.md (D:\\obsid\\venv-bt).")
+
 import numpy as np
 import pandas as pd
 import vectorbt as vbt

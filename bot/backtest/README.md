@@ -1,4 +1,4 @@
-# Strategy tester + paper scorecard (Python 3.10+)
+# Strategy tester + paper scorecard (Python 3.10-3.14)
 
 Two Python tools that answer "is this strategy any good?" before real money is used.
 They only read data and write reports. They never place orders and never touch keys
@@ -15,22 +15,29 @@ crossover). Every trade is scored in R = profit / planned loss at the stop.
 
 ## Windows setup (PowerShell, once)
 
+vectorbt doesn't run on Python 3.15 yet, so the tester gets its own Python 3.13 venv
+(`D:\obsid\venv-bt`), made with uv. Everything stays on D: because C: is full.
+
 ```powershell
 cd D:\obsid\aitrader
-$env:PIP_CACHE_DIR = "D:\obsid\pip-cache"   # C: is full, keep pip's cache on D:
-D:\obsid\venv\Scripts\python.exe -m pip install -r bot\backtest\requirements.txt
-D:\obsid\venv\Scripts\python.exe bot\backtest\strategy_test.py --demo   # fake data: should say FAIL
+$env:PIP_CACHE_DIR = "D:\obsid\pip-cache"
+$env:UV_CACHE_DIR = "D:\obsid\uv-cache"
+$env:UV_PYTHON_INSTALL_DIR = "D:\obsid\uv-python"
+D:\obsid\venv\Scripts\python.exe -m pip install uv
+D:\obsid\venv\Scripts\python.exe -m uv venv --python 3.13 D:\obsid\venv-bt
+D:\obsid\venv\Scripts\python.exe -m uv pip install --python D:\obsid\venv-bt\Scripts\python.exe -r bot\backtest\requirements.txt
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --demo   # fake data: should say FAIL
 ```
 
 ## Use
 
 ```powershell
 cd D:\obsid\aitrader
-D:\obsid\venv\Scripts\python.exe bot\backtest\fetch_bars.py --symbols SPY,QQQ --days 365
-D:\obsid\venv\Scripts\python.exe bot\backtest\strategy_test.py --strategy orb
-D:\obsid\venv\Scripts\python.exe bot\backtest\strategy_test.py --strategy ema
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\fetch_bars.py --symbols SPY,QQQ --days 365
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy orb
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy ema
 # after some paper trading days:
-D:\obsid\venv\Scripts\python.exe bot\backtest\scorecard.py
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\scorecard.py
 ```
 
 Useful options: `--slippage 0.001` (be harsher), `--folds 6`, `--min-avg-r 0.15`,
