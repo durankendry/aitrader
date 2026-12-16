@@ -93,6 +93,7 @@ export function loadConfig() {
           ? null
           : process.env.NEWS_DIR || (existsSync("D:\\obsid\\Kenai Vault") ? "D:\\obsid\\Kenai Vault\\AIBotTrader\\News" : null),
     },
+    eu: euConfig(mode as "paper" | "live"),
     // Options run on a SECOND Alpaca paper account (its own keys) so they never touch the stock bot's limits.
     options: optionsConfig(),
     swing: swingConfig(),
@@ -130,6 +131,26 @@ export function loadConfig() {
         maxHoldMin: num("PUMP_MAX_HOLD_MIN", 4),
       },
     },
+  };
+}
+
+// EU session: US-listed European stocks/ETFs during US pre-market (4:00-9:30 AM ET, Europe is open).
+// Same Alpaca account and the same $20 limits (risk.ts) as the stock bot: EU trades count toward
+// MAX_TRADES_PER_DAY and the daily/weekly loss limits. Paper only in this version.
+function euConfig(mode: "paper" | "live") {
+  const wanted = yes("EU_ENABLED");
+  if (wanted && mode === "live") {
+    console.log("EU session is paper only for now: it stays off while ALPACA_MODE=live.");
+  }
+  return {
+    enabled: wanted && mode === "paper",
+    symbols: list(process.env.EU_SYMBOLS || "ASML,SAP,NVO,SHEL,AZN,VGK,EZU"),
+    feed: (process.env.EU_DATA_FEED || "iex").toLowerCase(),
+    limitSlippagePct: num("EU_LIMIT_SLIPPAGE_PCT", 0.3), // how far past the last price a limit order may fill
+    exitSlippagePct: num("EU_EXIT_SLIPPAGE_PCT", 1), // sells give up a bit more to make sure they fill
+    fillWaitSec: num("EU_FILL_WAIT_SEC", 20), // unfilled buy orders are canceled after this
+    minBarsLastHour: num("EU_MIN_BARS_LAST_HOUR", 6), // skip symbols with too little pre-market trading
+    flatMinBeforeUsOpen: num("EU_FLAT_MIN_BEFORE_US_OPEN", 10), // sell EU positions before 9:30 AM ET
   };
 }
 
