@@ -12,6 +12,9 @@ import { Journal } from "./journal.ts";
 import { NewsScanner } from "./news/scanner.ts";
 import { OptionsTrader } from "./options/trader.ts";
 import type { Position } from "./alpaca.ts";
+import { Office, officeConfigFromEnv } from "./office/office.ts";
+import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain } from "./office/chain.ts";
+import type { AgentId } from "./office/types.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
@@ -24,12 +27,17 @@ const journal = Journal.fromEnv();
 const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
 const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
 const STRATEGY = "EMA 9/21 crossover (test)";
+// KenAI: every new trade walks the chain of command (see office/chain.ts); the office view streams it.
+const office = new Office(officeConfigFromEnv(), cfg.mode);
+const deskMemory = newDeskMemory();
 
 /** Log a closed Alpaca position to the vault journal. */
 function journalClose(p: Position, exitPrice: number | null, why: string, approx = false) {
-  if (!journal) return;
   const sym = normSymbol(p.symbol);
   const exit = exitPrice && exitPrice > 0 ? exitPrice : p.price;
+  recordExit(deskMemory, sym, (exit - p.avgEntry) * p.qty, new Date()); // Head Trader cools off after losses
+  office.say("auditor", `Closed ${p.symbol} on the books (${why}).`);
+  if (!journal) return;
   const crypto = cryptoSet.has(sym);
   journal.record({
     bot: crypto ? "crypto" : "stocks",
@@ -62,12 +70,17 @@ async function notify(msg: string) {
   log(msg);
   await tg?.send(msg);
 }
+/** Same as notify, and the message shows up as that agent talking in the office. */
+const notifyAs = (agent: AgentId) => (msg: string) => {
+  office.say(agent, msg);
+  return notify(msg);
+};
 
 async function reportFill(order: Order, why: string): Promise<Order> {
   await new Promise((r) => setTimeout(r, 3000));
   const o = await alpaca.getOrder(order.id).catch(() => order);
   const price = o.filled_avg_price ? ` @ $${Number(o.filled_avg_price).toFixed(2)}` : ` (${o.status})`;
-  await notify(`${o.side === "buy" ? "🟢 Bought" : "🔴 Sold"} ${o.qty} ${o.symbol}${price}. ${why}`);
+  await notifyAs("execution")(`${o.side === "buy" ? "🟢 Bought" : "🔴 Sold"} ${o.qty} ${o.symbol}${price}. ${why}`);
   if (o.side === "buy") entryTimes.set(normSymbol(o.symbol), new Date());
   return o;
 }
@@ -140,6 +153,25 @@ async function handleCommand(text: string) {
       state.halted = false;
       state.haltReason = undefined;
       return notify("▶️ Resumed. The bot may open new trades again.");
+    case "approve":
+    case "veto": {
+      const id = Number(text.trim().split(/\s+/)[1]?.replace("#", ""));
+      const waiting = office.waitingIds;
+      const target = Number.isInteger(id) && id > 0 ? id : waiting.length === 1 ? waiting[0] : NaN;
+      if (!office.decide(target, cmd === "approve", "Telegram")) {
+        return tg?.send(
+          waiting.length
+            ? `Tickets waiting for you: ${waiting.map((w) => `#${w}`).join(", ")}. Send /${cmd} <number>.`
+            : "No tickets are waiting for you.",
+        );
+      }
+      return;
+    }
+    case "office": {
+      const waiting = office.waitingIds;
+      const tail = waiting.length ? ` Waiting for you: ${waiting.map((w) => `#${w}`).join(", ")}.` : "";
+      return tg?.send(`🏢 KenAI: ${office.standup()}${tail}`);
+    }
     case "flatten":
     case "panic":
       state.halted = true;
@@ -154,7 +186,7 @@ async function handleCommand(text: string) {
       return notify("🧯 Cancelled all orders, sold all positions, and stopped. Send /start to resume.");
     default:
       return tg?.send(
-        "Commands:\n/status – account and positions\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop\n" +
+        "Commands:\n/status – account and positions\n/office – KenAI ticket count\n/approve <n> · /veto <n> – sign off on a ticket\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop\n" +
           "/news – latest scored headlines\n/newsoff · /newson – pause or resume news alerts\n" +
           "/options – options paper bot\n/optionsstop · /optionsstart – options on or off\n" +
           "/pump – pump.fun status\n/pumpstop – no new pump.fun buys\n/pumpstart – resume pump.fun\n/pumpsell – sell all pump.fun coins",
@@ -171,7 +203,7 @@ async function tick() {
 
   if (!clock.isOpen && lastSummaryDay !== day && flattenedForDay === day) {
     lastSummaryDay = day;
-    await notify(`📊 Stock market close summary\n${await statusText()}`);
+    await notifyAs("kenai")(`📊 Stock market close summary\n${await statusText()}\n🏢 KenAI: ${office.standup()}`);
   }
   const minutesToClose = clock.isOpen ? (clock.nextClose.getTime() - clock.now.getTime()) / 60_000 : 0;
   const openTime = new Date(clock.nextClose.getTime() - 390 * 60_000); // regular session is 6.5h
@@ -198,7 +230,8 @@ async function tick() {
     state.halted = true;
     state.haltReason = "daily loss limit";
     await closeAllAndJournal("daily loss limit hit");
-    await notify(
+    office.status("risk", "blocked", "daily loss limit");
+    await notifyAs("risk")(
       `⛔ Daily loss limit hit (${usd(dayPnl(acct))}). Sold everything and stopped. Send /start to override.`,
     );
     return;
@@ -230,19 +263,53 @@ async function tick() {
   let tradesToday = await alpaca.buysSince(midnight);
   const weekPnl = await alpaca.weekPnl(acct.equity);
   const candidates = [...cfg.cryptoSymbols, ...(stocksActive ? cfg.symbols : [])];
+  const blockFor = (crypto: boolean) =>
+    crypto
+      ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity, tradesToday, weekPnl)
+      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen, tradesToday, weekPnl);
+  const deskBlock = candidates.length ? blockFor(isCrypto(candidates[0])) : "markets closed";
+  office.status("risk", deskBlock ? "blocked" : "idle", deskBlock ?? "desk open");
+  office.status("scout", candidates.length ? "working" : "idle", candidates.length ? `watching ${candidates.join(", ")}` : "markets closed");
   for (const symbol of candidates) {
     if (held.has(normSymbol(symbol))) continue;
     const crypto = isCrypto(symbol);
-    const block = crypto
-      ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity, tradesToday, weekPnl)
-      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen, tradesToday, weekPnl);
-    if (block) continue;
+    if (blockFor(crypto)) continue;
     const bars = await barsFor(symbol);
     if (emaCrossSignal(bars) !== "buy") continue;
     const price = bars[bars.length - 1].c;
     const qty = qtyFor(price, cfg.limits, acct.buyingPower, crypto ? 6 : 4);
     if (!(qty > 0)) continue;
-    await reportFill(await alpaca.submitMarket(symbol, qty, "buy", crypto), "EMA crossed up.");
+    office.say("scout", `${symbol}: 9-bar EMA crossed above the 21-bar EMA. Passing it to the Analyst.`);
+    const ticket = analystTicket(office.ticketId(), symbol, price, qty, cfg.limits, "EMA crossed up.");
+    const done = await runChain(ticket, {
+      mem: deskMemory,
+      limits: cfg.limits,
+      approver: office.approver,
+      riskCheck: async () => {
+        acct = await alpaca.account();
+        return blockFor(crypto);
+      },
+      signOff: async (t) => {
+        if (t.approver === "kenai") {
+          return kenaiReview(t, { dayPnl: dayPnl(acct), fillsLastHour: office.fillsLastHour() }, cfg.limits);
+        }
+        await tg?.send(
+          `🧾 Ticket #${t.id} needs your sign-off (${cfg.mode}): buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, ` +
+            `stop $${t.stop.toFixed(2)}, target $${t.target.toFixed(2)}.\nHead Trader ✅ Risk ✅. ` +
+            `Reply /approve ${t.id} or /veto ${t.id} (no answer in ${office.cfg.ceoTimeoutSec}s = veto).`,
+        );
+        return office.askCeo(t);
+      },
+      execute: async (t) => {
+        const o = await reportFill(await alpaca.submitMarket(t.symbol, t.qty, "buy", crypto), `EMA crossed up. Ticket #${t.id}.`);
+        return o.filled_avg_price ? `${o.qty} @ $${Number(o.filled_avg_price).toFixed(2)}` : `order ${o.status}`;
+      },
+      update: (t, agent, text) => {
+        office.ticket(t, agent, text);
+        if (t.state === "rejected") log(`Ticket #${t.id} rejected by ${agent}: ${t.stamps.at(-1)?.note}`);
+      },
+    });
+    if (done.state !== "filled") continue;
     openCount++;
     tradesToday++;
     acct = await alpaca.account();
@@ -273,10 +340,17 @@ async function commandLoop() {
 }
 
 await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
+office.listen();
+office.say(
+  "kenai",
+  `Good morning, CEO. KenAI is open (${cfg.mode}). ${office.approver === "kenai" ? "I'm signing off on trades today." : "Every trade needs your sign-off."}`,
+);
+setInterval(() => office.say("kenai", `Standup: ${office.standup()}`), 30 * 60_000).unref();
 if (cfg.news.enabled) {
-  news = new NewsScanner(alpaca, cfg.news, notify);
+  news = new NewsScanner(alpaca, cfg.news, notifyAs("news"));
+  office.status("news", "working", "reading headlines");
   if (cfg.options.enabled) {
-    options = new OptionsTrader(new Alpaca(cfg.options.alpaca), cfg.options, notify, journal);
+    options = new OptionsTrader(new Alpaca(cfg.options.alpaca), cfg.options, notifyAs("options"), journal);
     const o = options;
     news.onAlert((a) => o.onNews(a));
     await o.start();
@@ -286,7 +360,8 @@ if (cfg.news.enabled) {
   log("Options bot needs the news scanner: set NEWS_ENABLED=yes. Options stay off.");
 }
 if (cfg.pump.enabled) {
-  pump = new PumpTrader(cfg.pump, notify, journal);
+  pump = new PumpTrader(cfg.pump, notifyAs("pump"), journal);
+  office.status("pump", "working", `hunting pump.fun (${cfg.pump.mode})`);
   await pump.start();
 }
 await Promise.all([tradingLoop(), commandLoop()]);
