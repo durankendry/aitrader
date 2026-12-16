@@ -15,6 +15,7 @@ A day-trading bot that trades stocks on an **Alpaca paper account** (fake money)
   - no new trades in the first 15 or last 30 minutes of the session
   - sells all stock positions 10 minutes before the close (no overnight stock holds)
   - live trading is refused unless you set both `ALPACA_MODE=live` and `ALLOW_LIVE=yes`
+- **Journal:** every closed trade goes into the Obsidian vault. Stock and crypto trades each get a note in `AIBotTrader/Journal/Trades/` using the Trade Journal Entry fields (entry, stop, exit, P&L, R multiple). Every trade, pump.fun included, is also a row in that day's `AIBotTrader/Journal/YYYY-MM-DD Bot Journal.md`, which shows win rate, P&L, exit reasons and results by hour. Raw data is kept in `D:\obsid\data\journal`. Set `JOURNAL=off` to turn it off.
 - **Telegram:** a message on every buy and sell, a summary after the close, and these commands:
   - `/status`: account, today's P&L, open positions
   - `/stop`: no new trades (keeps open positions)

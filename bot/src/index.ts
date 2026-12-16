@@ -8,12 +8,46 @@ import { blockReason, dayPnl, exitReason, normSymbol, qtyFor, type BotState } fr
 import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
 import { PumpTrader } from "./pump/trader.ts";
+import { Journal } from "./journal.ts";
+import type { Position } from "./alpaca.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
 const tg = cfg.telegram?.chatId ? new Telegram(cfg.telegram.token, cfg.telegram.chatId) : null;
 const state: BotState = { halted: false };
 let pump: PumpTrader | null = null;
+const journal = Journal.fromEnv();
+const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
+const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
+const STRATEGY = "EMA 9/21 crossover (test)";
+
+/** Log a closed Alpaca position to the vault journal. */
+function journalClose(p: Position, exitPrice: number | null, why: string, approx = false) {
+  if (!journal) return;
+  const sym = normSymbol(p.symbol);
+  const exit = exitPrice && exitPrice > 0 ? exitPrice : p.price;
+  const crypto = cryptoSet.has(sym);
+  journal.record({
+    bot: crypto ? "crypto" : "stocks",
+    symbol: p.symbol,
+    account: cfg.mode,
+    strategy: STRATEGY,
+    entryTime: entryTimes.get(sym) ?? null,
+    exitTime: new Date(),
+    entry: p.avgEntry,
+    exit,
+    size: `${p.qty} ${crypto ? "coins" : "sh"}`,
+    pnl: (exit - p.avgEntry) * p.qty,
+    unit: "$",
+    riskUsd: (p.avgEntry * p.qty * cfg.limits.stopLossPct) / 100,
+    stop: p.avgEntry * (1 - cfg.limits.stopLossPct / 100),
+    target: p.avgEntry * (1 + cfg.limits.takeProfitPct / 100),
+    entryReason: "9-bar EMA crossed above the 21-bar EMA on 5-minute bars (long only).",
+    exitReason: why,
+    approx,
+  });
+  entryTimes.delete(sym);
+}
 const LOOP_MS = 60_000;
 let lastSummaryDay = "";
 let flattenedForDay = "";
@@ -25,11 +59,20 @@ async function notify(msg: string) {
   await tg?.send(msg);
 }
 
-async function reportFill(order: Order, why: string) {
+async function reportFill(order: Order, why: string): Promise<Order> {
   await new Promise((r) => setTimeout(r, 3000));
   const o = await alpaca.getOrder(order.id).catch(() => order);
   const price = o.filled_avg_price ? ` @ $${Number(o.filled_avg_price).toFixed(2)}` : ` (${o.status})`;
   await notify(`${o.side === "buy" ? "🟢 Bought" : "🔴 Sold"} ${o.qty} ${o.symbol}${price}. ${why}`);
+  if (o.side === "buy") entryTimes.set(normSymbol(o.symbol), new Date());
+  return o;
+}
+
+/** Sell everything at Alpaca and journal each position (exit prices estimated). */
+async function closeAllAndJournal(why: string) {
+  const positions = await alpaca.positions().catch(() => [] as Position[]);
+  await alpaca.closeAll();
+  for (const p of positions) journalClose(p, p.price, why, true);
 }
 
 async function statusText(): Promise<string> {
@@ -80,7 +123,7 @@ async function handleCommand(text: string) {
       state.haltReason = "flattened from phone";
       if (pump) pump.paused = true;
       await pump?.sellAll();
-      await alpaca.closeAll();
+      await closeAllAndJournal("sell-everything from phone (/flatten)");
       return notify("🧯 Cancelled all orders, sold all positions, and stopped. Send /start to resume.");
     default:
       return tg?.send(
@@ -113,7 +156,10 @@ async function tick() {
   if (clock.isOpen && minutesToClose <= 10 && flattenedForDay !== day) {
     flattenedForDay = day;
     const stockPositions = positions.filter((p) => !isCrypto(p.symbol));
-    for (const p of stockPositions) await alpaca.closePosition(p.symbol);
+    for (const p of stockPositions) {
+      await alpaca.closePosition(p.symbol);
+      journalClose(p, p.price, "flat before the close", true);
+    }
     if (stockPositions.length) await notify(`🔔 Closing ${stockPositions.length} stock position(s) before the bell.`);
     positions = positions.filter((p) => isCrypto(p.symbol));
   }
@@ -122,7 +168,7 @@ async function tick() {
   if (!state.halted && dayPnl(acct) <= -cfg.limits.dailyLossLimitUsd) {
     state.halted = true;
     state.haltReason = "daily loss limit";
-    await alpaca.closeAll();
+    await closeAllAndJournal("daily loss limit hit");
     await notify(
       `⛔ Daily loss limit hit (${usd(dayPnl(acct))}). Sold everything and stopped. Send /start to override.`,
     );
@@ -141,7 +187,9 @@ async function tick() {
     const tracked = crypto || stocks.has(normSymbol(p.symbol));
     const signalSell = !why && tracked && emaCrossSignal(await barsFor(p.symbol)) === "sell";
     if (why || signalSell) {
-      await reportFill(await alpaca.closePosition(p.symbol), why ?? "EMA crossed down.");
+      const reason = why ?? "EMA crossed down";
+      const o = await reportFill(await alpaca.closePosition(p.symbol), reason);
+      journalClose(p, o.filled_avg_price ? Number(o.filled_avg_price) : null, reason, !o.filled_avg_price);
       held.delete(normSymbol(p.symbol));
     }
   }
@@ -197,7 +245,7 @@ async function commandLoop() {
 
 await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
 if (cfg.pump.enabled) {
-  pump = new PumpTrader(cfg.pump, notify);
+  pump = new PumpTrader(cfg.pump, notify, journal);
   await pump.start();
 }
 await Promise.all([tradingLoop(), commandLoop()]);

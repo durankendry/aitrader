@@ -8,6 +8,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { exitReason, pickCoins, type HotCoin, type PumpLimits } from "./rules.ts";
 import { scanHotCoins } from "./scanner.ts";
+import type { Journal } from "../journal.ts";
 
 const TRADE_URL = "https://pumpportal.fun/api/trade";
 const WS_URL = "wss://pumpportal.fun/api/data";
@@ -38,6 +39,7 @@ interface Position {
   last: number;
   prev: number;
   selling: boolean;
+  why: string; // why we bought it
 }
 
 interface TradeMsg {
@@ -67,6 +69,7 @@ export class PumpTrader {
   constructor(
     private cfg: PumpConfig,
     private notify: Notify,
+    private journal: Journal | null = null,
   ) {
     if (!cfg.apiKey) throw new Error("Pump.fun needs PUMP_API_KEY in bot/.env (from pumpportal.fun/trading-api/setup).");
     if (cfg.mode === "live" && !cfg.walletAddress) {
@@ -194,6 +197,7 @@ export class PumpTrader {
       last: 0,
       prev: 0,
       selling: true, // blocks exits until the buy has landed
+      why: `Hot coin: ${c.buyers5m} buyers and ${c.buys5m} buys vs ${c.sells5m} sells in 5 min, price +${c.change5mPct.toFixed(0)}% in 5 min, mcap $${Math.round(c.mcapUsd).toLocaleString()}.`,
     };
     this.positions.set(c.mint, p);
     this.watch(c.mint, true); // stream before buying so the entry price is fresh
@@ -263,6 +267,22 @@ export class PumpTrader {
     this.dayPnl += pnl;
     this.trades.push(pnl);
     const secs = Math.round((Date.now() - p.openedMs) / 1000);
+    this.journal?.record({
+      bot: "pump",
+      symbol: p.name,
+      account: this.cfg.mode,
+      strategy: "pump.fun momentum",
+      entryTime: new Date(p.openedMs),
+      exitTime: new Date(),
+      entry: p.entry || null,
+      exit: p.last || null,
+      size: `${p.costSol.toFixed(4)} SOL`,
+      pnl,
+      unit: "SOL",
+      entryReason: p.why,
+      exitReason: why,
+      link: `https://pump.fun/coin/${p.mint}`,
+    });
     await this.notify(
       `${pnl >= 0 ? "💰" : "🔴"} ${this.tag()}Sold ${p.name} after ${secs}s: ${why}. ` +
         `P&L ${sol(pnl)}. Today ${sol(this.dayPnl)}. Balance ${sol(this.balanceSol)}.`,
