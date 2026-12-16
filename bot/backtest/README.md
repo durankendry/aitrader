@@ -8,6 +8,7 @@ beyond reading `ALPACA_KEY_ID` / `ALPACA_SECRET_KEY` for market data.
 |---|---|---|
 | `fetch_bars.py` | Downloads 5-minute bars from Alpaca (free IEX feed) | `D:\obsid\data\bars\SYM_5Min.csv` |
 | `strategy_test.py` | vectorbt sweep of every parameter combo + walk-forward test on unseen days, verdict PASS/FAIL | vault `AIBotTrader/Backtests/`, `D:\obsid\data\reports\` |
+| `swing_test.py` | Slower ETF strategies held for days/weeks (trend, momentum rotation, RSI(2) dip-buy), walk-forward by year vs holding the same ETFs | vault `AIBotTrader/Backtests/` |
 | `scorecard.py` | Grades the bot's journaled paper trades with a go-live checklist (Risk Rules) + quantstats HTML report | vault `AIBotTrader/Scorecards/`, `D:\obsid\data\reports\` |
 
 Strategies (all long only, flat by the close): `orb` (opening-range breakout), `ema` (the
@@ -40,6 +41,7 @@ cd D:\obsid\aitrader
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\fetch_bars.py --symbols SPY,QQQ --days 365
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py                  # all strategies
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\strategy_test.py --strategy vwap  # just one
+D:\obsid\venv-bt\Scripts\python.exe bot\backtest\swing_test.py                     # swing ETFs (Yahoo daily data)
 # after some paper trading days:
 D:\obsid\venv-bt\Scripts\python.exe bot\backtest\scorecard.py
 ```
