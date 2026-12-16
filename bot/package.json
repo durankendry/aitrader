@@ -1,0 +1,22 @@
+{
+  "name": "aitrader-bot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "check": "tsx src/check.ts",
+    "telegram:chatid": "tsx src/chatid.ts",
+    "pump:wallet": "tsx src/pumpwallet.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^3.2.1"
+  }
+}
