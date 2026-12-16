@@ -3,7 +3,6 @@ import {
   AGENT,
   AGENTS,
   CHAIN,
-  OFFICE_URL,
   connectOffice,
   sendCeoDecision,
   startDemo,
@@ -13,6 +12,7 @@ import {
   type OfficeEvent,
   type Ticket,
 } from "../lib/office";
+import { BotOffBanner, DemoStripe } from "../components/BotOffBanner";
 
 interface State {
   feed: Extract<OfficeEvent, { type: "say" }>[];
@@ -51,7 +51,7 @@ const time = (t: string) => new Date(t).toLocaleTimeString([], { hour: "2-digit"
 
 export default function OfficeTab() {
   const [state, dispatch] = useReducer(reduce, empty);
-  const [source, setSource] = useState<"connecting" | "live" | "demo">("connecting");
+  const [source, setSource] = useState<"connecting" | "live" | "off" | "demo">("connecting");
   const [mode, setMode] = useState<string>("");
   const [selected, setSelected] = useState<AgentId | null>(null);
   const [, tick] = useState(0);
@@ -79,18 +79,36 @@ export default function OfficeTab() {
       (e) => active && dispatch({ kind: "events", events: [e], live: true }),
       () => {
         if (!active) return;
-        setSource("demo");
-        setMode("demo");
-        demo.current = startDemo((e) => active && dispatch({ kind: "events", events: [e], live: true }));
+        // Bot is off: show that plainly. A demo only plays if kendry asks for it.
+        setSource("off");
+        setMode("");
       },
     );
     return () => {
       active = false;
       close();
+    };
+  }, [attempt]);
+
+  // While the bot is off, look for it again every 15 seconds.
+  useEffect(() => {
+    if (source !== "off") return;
+    const t = setTimeout(() => setAttempt((n) => n + 1), 15_000);
+    return () => clearTimeout(t);
+  }, [source, attempt]);
+
+  // The fake demo day, only after pressing "Show a fake demo instead".
+  useEffect(() => {
+    if (source !== "demo") return;
+    dispatch({ kind: "reset" });
+    let on = true;
+    demo.current = startDemo((e) => on && dispatch({ kind: "events", events: [e], live: true }));
+    return () => {
+      on = false;
       demo.current?.stop();
       demo.current = null;
     };
-  }, [attempt]);
+  }, [source]);
 
   const now = Date.now();
   const tickets = Object.values(state.tickets);
@@ -122,20 +140,13 @@ export default function OfficeTab() {
         </div>
         <div className="office-source">
           {source === "live" && <span className="pill live">● Connected · {mode}</span>}
-          {source === "demo" && (
-            <>
-              <span className="pill demo">Demo</span>
-              <button className="button secondary" onClick={() => setAttempt((n) => n + 1)}>Connect to bot</button>
-            </>
-          )}
+          {source === "demo" && <span className="pill rejected">FAKE DEMO</span>}
+          {source === "off" && <span className="pill rejected">● Bot off</span>}
           {source === "connecting" && <span className="pill">Connecting…</span>}
         </div>
       </div>
-      {source === "demo" && (
-        <p className="muted small office-note">
-          The bot isn't streaming at {OFFICE_URL}, so this is a made-up demo day. Start the bot, then press Connect to bot.
-        </p>
-      )}
+      {source === "off" && <BotOffBanner onRetry={() => setAttempt((n) => n + 1)} onDemo={() => setSource("demo")} />}
+      {source === "demo" && <DemoStripe onStop={() => { setSource("connecting"); setAttempt((n) => n + 1); }} />}
 
       <div className="office-grid">
         <div className="floor" role="img" aria-label="Office floor with a desk for each agent">

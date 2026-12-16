@@ -5,7 +5,6 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import {
   AGENT,
-  OFFICE_URL,
   connectOffice,
   startDemo,
   type BotId,
@@ -17,6 +16,7 @@ import {
 } from "../lib/office";
 import { BOT, BOTS, money, startLiveDemo, tone, type LiveDemo } from "../lib/live";
 import { getPhantom } from "../lib/phantom";
+import { BotOffBanner, DemoStripe } from "../components/BotOffBanner";
 import { getSolBalance, shorten, solscanAccount } from "../lib/solana";
 
 type TradeEvent = LiveTrade & { t: string; id: number; fresh: boolean };
@@ -56,7 +56,7 @@ const isToday = (t: string) => new Date(t).toDateString() === new Date().toDateS
 
 export default function LiveTab() {
   const [state, dispatch] = useReducer(reduce, empty);
-  const [source, setSource] = useState<"connecting" | "live" | "demo">("connecting");
+  const [source, setSource] = useState<"connecting" | "live" | "off" | "demo">("connecting");
   const [mode, setMode] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [focus, setFocus] = useState<BotId | null>(null);
@@ -77,20 +77,37 @@ export default function LiveTab() {
       (e) => active && dispatch({ kind: "events", events: [e], fresh: true }),
       () => {
         if (!active) return;
-        setSource("demo");
-        setMode("demo");
-        const emit = (e: OfficeEvent) => active && dispatch({ kind: "events", events: [e], fresh: true });
-        demos.current = { office: startDemo(emit), live: startLiveDemo(emit) };
+        // Bot is off: say so. Fake data only plays if kendry asks for the demo.
+        setSource("off");
+        setMode("");
       },
     );
     return () => {
       active = false;
       close();
+    };
+  }, [attempt]);
+
+  // While the bot is off, look for it again every 15 seconds.
+  useEffect(() => {
+    if (source !== "off") return;
+    const t = setTimeout(() => setAttempt((n) => n + 1), 15_000);
+    return () => clearTimeout(t);
+  }, [source, attempt]);
+
+  useEffect(() => {
+    if (source !== "demo") return;
+    dispatch({ kind: "reset" });
+    let on = true;
+    const emit = (e: OfficeEvent) => on && dispatch({ kind: "events", events: [e], fresh: true });
+    demos.current = { office: startDemo(emit), live: startLiveDemo(emit) };
+    return () => {
+      on = false;
       demos.current.office?.stop();
       demos.current.live?.stop();
       demos.current = { office: null, live: null };
     };
-  }, [attempt]);
+  }, [source]);
 
   const { accounts, trades } = state;
   const positions = accounts.flatMap((a) => a.positions);
@@ -113,17 +130,12 @@ export default function LiveTab() {
         <div className="live-conn">
           {source === "live" && <span className="chip dark">● Live · {mode} account</span>}
           {source === "connecting" && <span className="chip">Connecting…</span>}
-          {source === "demo" && (
-            <>
-              <span className="chip">Demo data</span>
-              <button className="chip dark btn" onClick={() => setAttempt((n) => n + 1)}>Connect to bot</button>
-            </>
-          )}
+          {source === "off" && <span className="chip off">● Bot off</span>}
+          {source === "demo" && <span className="chip off">FAKE DEMO</span>}
         </div>
       </section>
-      {source === "demo" && (
-        <p className="live-note">The bot isn't streaming at {OFFICE_URL}, so these trades and balances are made up. Start the bot, then press Connect to bot.</p>
-      )}
+      {source === "off" && <BotOffBanner onRetry={() => setAttempt((n) => n + 1)} onDemo={() => setSource("demo")} />}
+      {source === "demo" && <DemoStripe onStop={() => { setSource("connecting"); setAttempt((n) => n + 1); }} />}
 
       {waiting.map((t) => (
         <div key={t.id} className="hand" role="alert">
