@@ -71,6 +71,34 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 - Logs: everything the bot prints is also written to `D:\obsid\data\logs\bot\bot-YYYY-MM-DD.log` (`LOG_DIR` to change, `LOG_DIR=off` to disable).
 - Code: `src/index.ts` (main loop and commands), `src/risk.ts` (limits), `src/strategy.ts`, `src/alpaca.ts`, `src/telegram.ts`
 
+## KenAI office (agent chain of command)
+
+KenAI is the bot run as a small trading company with you as CEO. Every new stock or crypto trade is a **ticket** that has to pass each desk in order:
+
+| Desk | What it does |
+|---|---|
+| 🔭 Market Scout | Spots the EMA signal. Can't trade. |
+| 📊 Analyst | Writes the ticket: size, stop, target, reason. |
+| 🧑‍💼 Head Trader | Approves or rejects. Rejects after 2 losing trades in a day, and for 30 min after exiting the same symbol. |
+| 🛡️ Risk Officer | `risk.ts`, plain code, final veto: all the safety limits above, plus a check that the ticket fits the $ cap and $ at-risk limit. |
+| 👑 CEO (you) | **Every live trade** waits for your `/approve <n>` or `/veto <n>` on Telegram (or the dashboard). No answer in 2 minutes = veto. Paper trades skip you unless `OFFICE_CEO_PAPER=yes`. After you approve, Risk checks again with fresh numbers. |
+| ⚡ Execution Desk | The only desk that places orders, and only fully stamped tickets. |
+| 📒 Auditor | Logs every finished ticket and its stamps to `AIBotTrader/Office/YYYY-MM-DD KenAI Office.md` in the vault. |
+
+The News Analyst, Pump Scout and Options Desk show up in the office too (their Telegram messages appear as them talking). Kenai, the Chief of Staff, posts a standup every 30 minutes and the close summary. All desks are rules for now; Claude can take over the Analyst and Head Trader later without touching the Risk Officer.
+
+Telegram: `/office` shows today's ticket count; `/approve <n>` and `/veto <n>` sign off on a ticket (the number can be left out when only one is waiting).
+
+**Watch the office:** the bot streams it on `http://127.0.0.1:8787` (your PC only). Start the bot in one PowerShell window, then the dashboard in a second one:
+
+```powershell
+cd D:\obsid\aitrader
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and click **KenAI Office**. If the bot isn't running, the tab plays a made-up demo day so you can still see it; press **Connect to bot** once the bot is up.
+
 ## News scanner
 
 Optional (`NEWS_ENABLED=yes`). Every minute it reads Alpaca's free news feed (your normal Alpaca keys), scores each headline with plain keyword rules ("beats estimates" +3, "raises guidance" +3, "FDA approves" +4, "downgrade" -2, "SEC investigation" -3, and so on), and checks how the stock is moving today. It texts you headlines scoring ±3 or more when the stock is already moving 1%+ the same way ("✅ moving"), plus any scored headline on your watchlist (⭐). At most 8 texts an hour. Every scored headline is logged in `AIBotTrader/News/YYYY-MM-DD News.md` in the vault.
