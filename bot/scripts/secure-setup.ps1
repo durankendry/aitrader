@@ -27,7 +27,7 @@ Done "only $me and SYSTEM can open $secrets"
 
 Step "Bot settings and keys (.env)"
 $target = Join-Path $secrets "aitrader.env"
-$sources = @((Join-Path $bot ".env"), (Join-Path $root ".env")) | Where-Object { Test-Path $_ }
+$sources = @(@((Join-Path $bot ".env"), (Join-Path $root ".env")) | Where-Object { Test-Path $_ })
 if (Test-Path $target) {
   Done "$target already exists"
   foreach ($s in $sources) { Note "$s still exists too. The bot reads it first. Delete it once the bot works: Remove-Item `"$s`"" }
@@ -41,7 +41,7 @@ if (Test-Path $target) {
 
 Step "Old pump.fun burner wallet"
 $walletTarget = Join-Path $wallets "pump-wallet.json"
-$walletSources = @((Join-Path $bot "pump-wallet.json"), (Join-Path $root "pump-wallet.json")) | Where-Object { Test-Path $_ }
+$walletSources = @(@((Join-Path $bot "pump-wallet.json"), (Join-Path $root "pump-wallet.json")) | Where-Object { Test-Path $_ })
 if (Test-Path $walletTarget) {
   Done "$walletTarget already exists"
   foreach ($s in $walletSources) { Note "another copy at $s. Delete it once you've checked the one in secrets: Remove-Item `"$s`"" }
