@@ -3,3 +3,8 @@ dist
 .env
 .env.local
 pump-wallet.json
+*.env
+!.env.example
+secrets/
+*.pem
+*.key

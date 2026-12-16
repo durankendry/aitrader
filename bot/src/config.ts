@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// Load bot/.env without extra dependencies. Real environment variables win.
+// Settings come from (first one wins): real environment variables, bot/.env, then the
+// locked-down secrets file (AITRADER_SECRETS, default D:\obsid\secrets\aitrader.env).
 function loadEnvFile(path: string) {
   if (!existsSync(path)) return;
   for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
@@ -10,10 +11,12 @@ function loadEnvFile(path: string) {
   }
 }
 loadEnvFile(fileURLToPath(new URL("../.env", import.meta.url)));
+export const SECRETS_FILE = process.env.AITRADER_SECRETS || "D:\\obsid\\secrets\\aitrader.env";
+loadEnvFile(SECRETS_FILE);
 
 function req(name: string): string {
   const v = process.env[name];
-  if (!v) throw new Error(`Missing ${name} in bot/.env (see .env.example)`);
+  if (!v) throw new Error(`Missing ${name}: put it in ${SECRETS_FILE} or bot/.env (see .env.example)`);
   return v;
 }
 function num(name: string, fallback: number): number {

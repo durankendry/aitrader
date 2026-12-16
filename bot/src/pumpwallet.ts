@@ -2,12 +2,12 @@
 //   npm run pump:wallet                 -> show its address and balance
 //   npm run pump:wallet -- send <addr>  -> send all its SOL (minus the fee) to <addr>
 import { Connection, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { loadWallet, WALLET_FILE } from "./pump/wallet.ts";
+import { loadWallet, walletFile } from "./pump/wallet.ts";
 import "./config.ts";
 
 const kp = await loadWallet();
 if (!kp) {
-  console.log(`No old burner wallet found (${WALLET_FILE}). Nothing to do.`);
+  console.log(`No old burner wallet found (${walletFile()}). Nothing to do.`);
   process.exit(0);
 }
 const conn = new Connection(process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com", "confirmed");

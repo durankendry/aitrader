@@ -1,5 +1,7 @@
 // AItrader bot: runs during market hours, trades the test strategy on paper,
 // enforces hard safety limits, and reports to Telegram.
+import "./config.ts";
+import "./logging.ts";
 import { Alpaca, type Order } from "./alpaca.ts";
 import { loadConfig } from "./config.ts";
 import { blockReason, dayPnl, exitReason, normSymbol, qtyFor, type BotState } from "./risk.ts";

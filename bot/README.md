@@ -66,6 +66,8 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 
 - `npm test`: unit tests for the strategy and the safety limits
 - `npm run typecheck`
+- Secrets: `scripts\secure-setup.ps1` moves `.env` and wallet files into `D:\obsid\secrets` (locked to your account). The bot reads `D:\obsid\secrets\aitrader.env` (or `AITRADER_SECRETS`) after `bot/.env`.
+- Logs: everything the bot prints is also written to `D:\obsid\data\logs\bot\bot-YYYY-MM-DD.log` (`LOG_DIR` to change, `LOG_DIR=off` to disable).
 - Code: `src/index.ts` (main loop and commands), `src/risk.ts` (limits), `src/strategy.ts`, `src/alpaca.ts`, `src/telegram.ts`
 
 ## Pump.fun (high risk)
