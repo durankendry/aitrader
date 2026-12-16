@@ -14,6 +14,14 @@ if (cfg.cryptoSymbols.length) {
   const cb = await alpaca.cryptoBars(cfg.cryptoSymbols[0]);
   console.log(`Crypto data OK: ${cb.length} recent 5-min bars for ${cfg.cryptoSymbols[0]}, last $${cb.at(-1)?.c ?? "?"}.`);
 }
+if (cfg.eu.enabled) {
+  for (const sym of cfg.eu.symbols) {
+    const a = await alpaca.asset(sym).catch(() => null);
+    const b = await alpaca.bars(sym, "5Min", 60, cfg.eu.feed).catch(() => []);
+    const ok = a?.tradable && a.fractionable ? "OK" : a ? "NOT tradable/fractionable, will be skipped" : "NOT FOUND, will be skipped";
+    console.log(`EU ${sym}: ${ok}. ${b.length} recent 5-min bars (${cfg.eu.feed}).`);
+  }
+}
 if (cfg.telegram?.chatId) {
   await new Telegram(cfg.telegram.token, cfg.telegram.chatId).send("✅ AItrader is connected. Send /help for commands.");
   console.log("Telegram test message sent. Check your phone.");

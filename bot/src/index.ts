@@ -15,6 +15,7 @@ import type { Position } from "./alpaca.ts";
 import { Office, officeConfigFromEnv } from "./office/office.ts";
 import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain } from "./office/chain.ts";
 import type { AgentId } from "./office/types.ts";
+import { euWindow, limitPrice, thinReason } from "./eu/session.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
@@ -26,6 +27,12 @@ let options: OptionsTrader | null = null;
 const journal = Journal.fromEnv();
 const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
 const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
+// EU session (US-listed European stocks in US pre-market). Filled in at startup with the symbols
+// Alpaca says are tradable and fractionable.
+let euSymbols: string[] = [];
+const euSet = new Set<string>();
+let euActiveNow = false; // true while the EU window is open: stocks can only be sold with limit orders then
+const euPendingSell = new Map<string, { orderId: string; p: Position; why: string }>(); // open limit sells by symbol
 const STRATEGY = "EMA 9/21 crossover (test)";
 // KenAI: every new trade walks the chain of command (see office/chain.ts); the office view streams it.
 const office = new Office(officeConfigFromEnv(), cfg.mode);
@@ -39,11 +46,12 @@ function journalClose(p: Position, exitPrice: number | null, why: string, approx
   office.say("auditor", `Closed ${p.symbol} on the books (${why}).`);
   if (!journal) return;
   const crypto = cryptoSet.has(sym);
+  const eu = euSet.has(sym);
   journal.record({
-    bot: crypto ? "crypto" : "stocks",
+    bot: crypto ? "crypto" : eu ? "eu" : "stocks",
     symbol: p.symbol,
     account: cfg.mode,
-    strategy: STRATEGY,
+    strategy: eu ? `${STRATEGY}, EU pre-market` : STRATEGY,
     entryTime: entryTimes.get(sym) ?? null,
     exitTime: new Date(),
     entry: p.avgEntry,
@@ -88,8 +96,91 @@ async function reportFill(order: Order, why: string): Promise<Order> {
 /** Sell everything at Alpaca and journal each position (exit prices estimated). */
 async function closeAllAndJournal(why: string) {
   const positions = await alpaca.positions().catch(() => [] as Position[]);
+  if (euActiveNow) {
+    // Pre-market: Alpaca won't take market orders for stocks, so stocks go out as limit sells.
+    await alpaca.cancelAllOrders();
+    euPendingSell.clear();
+    for (const p of positions) {
+      if (cryptoSet.has(normSymbol(p.symbol))) {
+        await alpaca.closePosition(p.symbol);
+        journalClose(p, p.price, why, true);
+      } else {
+        await euSell(p, why);
+      }
+    }
+    return;
+  }
   await alpaca.closeAll();
   for (const p of positions) journalClose(p, p.price, why, true);
+}
+
+/** Latest price for an EU symbol: last 5-min bar, else the position's price. */
+async function euLast(symbol: string, fallback = 0): Promise<number> {
+  const bars = await alpaca.bars(symbol, "5Min", 1, cfg.eu.feed).catch(() => []);
+  return bars.at(-1)?.c ?? fallback;
+}
+
+/**
+ * Sell a stock position with an extended-hours limit order (pre-market). If an earlier sell is
+ * still open, it is canceled and placed again at a fresh price.
+ */
+async function euSell(p: Position, why: string) {
+  const sym = normSymbol(p.symbol);
+  const pending = euPendingSell.get(sym);
+  if (pending) {
+    if (await euSettle(sym)) return;
+    await alpaca.cancelOrder(pending.orderId).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 1500)); // let the cancel free the shares before selling again
+    if (await euSettle(sym)) return; // it filled just before the cancel
+    euPendingSell.delete(sym);
+  }
+  const last = await euLast(p.symbol, p.price);
+  const px = limitPrice("sell", last, cfg.eu.exitSlippagePct);
+  const order = await alpaca.submitLimitExtended(p.symbol, p.qty, "sell", px);
+  await new Promise((r) => setTimeout(r, 3000));
+  const o = await alpaca.getOrder(order.id).catch(() => order);
+  if (o.status === "filled") {
+    await notifyAs("execution")(`🔴 Sold ${o.qty} ${o.symbol} @ $${Number(o.filled_avg_price).toFixed(2)} (pre-market). ${why}`);
+    journalClose(p, Number(o.filled_avg_price), why);
+  } else {
+    euPendingSell.set(sym, { orderId: order.id, p, why });
+    await notifyAs("execution")(`🟠 Selling ${p.qty} ${p.symbol}, limit $${px.toFixed(2)} (pre-market, ${o.status}). ${why}`);
+  }
+}
+
+/** If a pending EU sell has filled, journal it and forget it. Returns true when it filled. */
+async function euSettle(sym: string): Promise<boolean> {
+  const pending = euPendingSell.get(sym);
+  if (!pending) return false;
+  const o = await alpaca.getOrder(pending.orderId).catch(() => null);
+  if (o?.status !== "filled") return false;
+  euPendingSell.delete(sym);
+  await notifyAs("execution")(`🔴 Sold ${o.qty} ${o.symbol} @ $${Number(o.filled_avg_price).toFixed(2)} (pre-market). ${pending.why}`);
+  journalClose(pending.p, Number(o.filled_avg_price), pending.why);
+  return true;
+}
+
+/** Buy with an extended-hours limit order; cancels it if it hasn't filled in EU_FILL_WAIT_SEC. */
+async function euBuy(symbol: string, qty: number, px: number, ticketId: number): Promise<string> {
+  const order = await alpaca.submitLimitExtended(symbol, qty, "buy", px);
+  const deadline = Date.now() + cfg.eu.fillWaitSec * 1000;
+  let o = order;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    o = await alpaca.getOrder(order.id).catch(() => o);
+    if (o.status === "filled") break;
+  }
+  if (o.status !== "filled") {
+    await alpaca.cancelOrder(order.id).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 1000));
+    o = await alpaca.getOrder(order.id).catch(() => o);
+  }
+  const filled = Number(o.filled_qty ?? (o.status === "filled" ? o.qty : 0));
+  if (!(filled > 0)) throw new Error(`no fill at limit $${px.toFixed(2)} in ${cfg.eu.fillWaitSec}s, order canceled`);
+  const avg = Number(o.filled_avg_price);
+  entryTimes.set(normSymbol(symbol), new Date());
+  await notifyAs("execution")(`🟢 Bought ${filled} ${symbol} @ $${avg.toFixed(2)} (EU pre-market). Ticket #${ticketId}.`);
+  return `${filled} @ $${avg.toFixed(2)}${o.status === "filled" ? "" : " (part filled, rest canceled)"}`;
 }
 
 async function statusText(): Promise<string> {
@@ -209,8 +300,14 @@ async function tick() {
   const openTime = new Date(clock.nextClose.getTime() - 390 * 60_000); // regular session is 6.5h
   const minutesSinceOpen = clock.isOpen ? (clock.now.getTime() - openTime.getTime()) / 60_000 : 0;
   const stocksActive = clock.isOpen && minutesToClose > 10;
-  if (!stocksActive && cryptos.size === 0) return;
+  // EU session: US pre-market, 4:00-9:30 AM ET on trading days, while Europe's exchanges are open.
+  const eu = euWindow(clock);
+  const euOn = cfg.eu.enabled && euSymbols.length > 0 && eu.active;
+  euActiveNow = euOn;
+  const euFlatTime = euOn && eu.minutesToUsOpen <= cfg.eu.flatMinBeforeUsOpen;
+  if (!stocksActive && !euOn && cryptos.size === 0) return;
 
+  for (const sym of [...euPendingSell.keys()]) await euSettle(sym); // journal EU sells that filled since last minute
   let [acct, positions] = await Promise.all([alpaca.account(), alpaca.positions()]);
 
   // Day trading stocks: never hold them overnight. Crypto positions are left alone.
@@ -237,14 +334,39 @@ async function tick() {
     return;
   }
 
-  const barsFor = (sym: string) => (isCrypto(sym) ? alpaca.cryptoBars(cryptos.get(normSymbol(sym))!) : alpaca.bars(sym));
+  const isEu = (sym: string) => euSet.has(normSymbol(sym));
+  const barsFor = (sym: string) =>
+    isCrypto(sym)
+      ? alpaca.cryptoBars(cryptos.get(normSymbol(sym))!)
+      : alpaca.bars(sym, "5Min", 60, isEu(sym) ? cfg.eu.feed : "iex");
 
   // Exits: stop-loss / take-profit, then strategy sell signals.
   const held = new Set<string>();
   for (const p of positions) {
     const crypto = isCrypto(p.symbol);
     held.add(normSymbol(p.symbol));
+    // Pre-market: EU positions sell with limit orders (stop, target, EMA down, or flat before 9:30).
+    if (!crypto && euOn) {
+      if (!isEu(p.symbol)) continue;
+      const why = euFlatTime ? "flat before the US open" : exitReason(p, cfg.limits);
+      const signalSell = !why && emaCrossSignal(await barsFor(p.symbol)) === "sell";
+      if (why || signalSell || euPendingSell.has(normSymbol(p.symbol))) {
+        await euSell(p, why ?? (signalSell ? "EMA crossed down" : "still selling"));
+      }
+      continue;
+    }
     if (!crypto && !stocksActive) continue;
+    // An EU position that didn't sell in pre-market is closed as soon as the regular session opens.
+    if (!crypto && isEu(p.symbol) && !stocks.has(normSymbol(p.symbol))) {
+      const pending = euPendingSell.get(normSymbol(p.symbol));
+      if (pending) await alpaca.cancelOrder(pending.orderId).catch(() => undefined); // frees the shares to sell
+      euPendingSell.delete(normSymbol(p.symbol));
+      const reason = "EU position left over from pre-market";
+      const o = await reportFill(await alpaca.closePosition(p.symbol), reason);
+      journalClose(p, o.filled_avg_price ? Number(o.filled_avg_price) : null, reason, !o.filled_avg_price);
+      held.delete(normSymbol(p.symbol));
+      continue;
+    }
     const why = exitReason(p, cfg.limits);
     const tracked = crypto || stocks.has(normSymbol(p.symbol));
     const signalSell = !why && tracked && emaCrossSignal(await barsFor(p.symbol)) === "sell";
@@ -262,32 +384,43 @@ async function tick() {
   midnight.setHours(0, 0, 0, 0);
   let tradesToday = await alpaca.buysSince(midnight);
   const weekPnl = await alpaca.weekPnl(acct.equity);
-  const candidates = [...cfg.cryptoSymbols, ...(stocksActive ? cfg.symbols : [])];
-  const blockFor = (crypto: boolean) =>
+  const euCandidates = euOn && !euFlatTime ? euSymbols : [];
+  const candidates = [...cfg.cryptoSymbols, ...(stocksActive ? cfg.symbols : []), ...euCandidates];
+  // Same risk.ts rules for every market. For EU the "session" is pre-market: no entries in its
+  // first 15 minutes (4:00-4:15 AM ET) or its last 30 (after 9:00 AM ET).
+  const blockFor = (crypto: boolean, euTrade = false) =>
     crypto
       ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity, tradesToday, weekPnl)
-      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen, tradesToday, weekPnl);
-  const deskBlock = candidates.length ? blockFor(isCrypto(candidates[0])) : "markets closed";
+      : euTrade
+        ? blockReason(state, acct, openCount, cfg.limits, eu.minutesToUsOpen, eu.minutesSinceStart, tradesToday, weekPnl)
+        : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen, tradesToday, weekPnl);
+  const deskBlock = candidates.length ? blockFor(isCrypto(candidates[0]), isEu(candidates[0]) && euOn) : "markets closed";
   office.status("risk", deskBlock ? "blocked" : "idle", deskBlock ?? "desk open");
   office.status("scout", candidates.length ? "working" : "idle", candidates.length ? `watching ${candidates.join(", ")}` : "markets closed");
   for (const symbol of candidates) {
     if (held.has(normSymbol(symbol))) continue;
     const crypto = isCrypto(symbol);
-    if (blockFor(crypto)) continue;
+    const euTrade = !crypto && euOn && isEu(symbol) && !stocksActive;
+    if (blockFor(crypto, euTrade)) continue;
     const bars = await barsFor(symbol);
+    if (euTrade && (bars.length === 0 || thinReason(bars, clock.now, cfg.eu.minBarsLastHour))) continue;
     if (emaCrossSignal(bars) !== "buy") continue;
-    const price = bars[bars.length - 1].c;
+    // EU orders are limits a little above the last price; size off that limit so the fill can't go over the caps.
+    const price = euTrade ? limitPrice("buy", bars[bars.length - 1].c, cfg.eu.limitSlippagePct) : bars[bars.length - 1].c;
     const qty = qtyFor(price, cfg.limits, acct.buyingPower, crypto ? 6 : 4);
     if (!(qty > 0)) continue;
-    office.say("scout", `${symbol}: 9-bar EMA crossed above the 21-bar EMA. Passing it to the Analyst.`);
-    const ticket = analystTicket(office.ticketId(), symbol, price, qty, cfg.limits, "EMA crossed up.");
+    office.say("scout", `${symbol}${euTrade ? " (EU pre-market)" : ""}: 9-bar EMA crossed above the 21-bar EMA. Passing it to the Analyst.`);
+    const ticket = analystTicket(
+      office.ticketId(), symbol, price, qty, cfg.limits,
+      euTrade ? "EMA crossed up in US pre-market while Europe is open (limit order)." : "EMA crossed up.",
+    );
     const done = await runChain(ticket, {
       mem: deskMemory,
       limits: cfg.limits,
       approver: office.approver,
       riskCheck: async () => {
         acct = await alpaca.account();
-        return blockFor(crypto);
+        return blockFor(crypto, euTrade);
       },
       signOff: async (t) => {
         if (t.approver === "kenai") {
@@ -301,6 +434,7 @@ async function tick() {
         return office.askCeo(t);
       },
       execute: async (t) => {
+        if (euTrade) return euBuy(t.symbol, t.qty, t.price, t.id);
         const o = await reportFill(await alpaca.submitMarket(t.symbol, t.qty, "buy", crypto), `EMA crossed up. Ticket #${t.id}.`);
         return o.filled_avg_price ? `${o.qty} @ $${Number(o.filled_avg_price).toFixed(2)}` : `order ${o.status}`;
       },
@@ -339,7 +473,19 @@ async function commandLoop() {
   }
 }
 
-await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
+if (cfg.eu.enabled) {
+  for (const sym of cfg.eu.symbols) {
+    const a = await alpaca.asset(sym).catch(() => null);
+    if (a?.tradable && a.fractionable) {
+      euSymbols.push(sym);
+      euSet.add(normSymbol(sym));
+    } else {
+      log(`EU: skipping ${sym} (${a ? "not tradable or not fractionable at Alpaca" : "not found at Alpaca"}).`);
+    }
+  }
+}
+const euNote = cfg.eu.enabled ? ` EU pre-market 4:00-9:30 AM ET (paper): ${euSymbols.join(", ") || "none usable"}.` : "";
+await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}.${euNote} Send /help for commands.`);
 office.listen();
 office.say(
   "kenai",
