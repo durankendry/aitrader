@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { Review } from "./chain.ts";
-import type { AgentId, AgentStatus, Approver, OfficeEvent, Snapshot, Ticket } from "./types.ts";
+import type { AgentId, AgentStatus, Approver, LiveAccount, LiveTrade, OfficeEvent, Snapshot, Ticket } from "./types.ts";
 
 export interface OfficeConfig {
   enabled: boolean;
@@ -47,6 +47,7 @@ export class Office {
   private pending = new Map<number, (r: Review) => void>();
   private lastStatus = new Map<AgentId, string>();
   private nextId = 1;
+  private latestAccounts: LiveAccount[] = [];
   private statsDay = "";
   private fills: number[] = [];
   readonly today = { tickets: 0, filled: 0, rejected: 0 };
@@ -111,6 +112,17 @@ export class Office {
     if (t.state === "filled" || t.state === "rejected" || t.state === "failed") this.audit(t);
   }
 
+  /** A trade opened or closed on any bot (Live tab tape). */
+  trade(trade: LiveTrade) {
+    this.push({ type: "trade", t: new Date().toISOString(), trade });
+  }
+
+  /** Latest balances and positions of every account. Sent live but not kept in history (it refreshes). */
+  accounts(accounts: LiveAccount[]) {
+    this.latestAccounts = accounts;
+    this.send({ type: "accounts", t: new Date().toISOString(), accounts });
+  }
+
   /** Waits for kendry's decision from Telegram or the dashboard. Silence = veto. */
   askCeo(t: Ticket): Promise<Review> {
     this.status("ceo", "waiting", `Ticket #${t.id} needs you`);
@@ -140,6 +152,10 @@ export class Office {
   private push(e: OfficeEvent) {
     this.history.push(e);
     if (this.history.length > HISTORY) this.history.shift();
+    this.send(e);
+  }
+
+  private send(e: OfficeEvent) {
     const line = `data: ${JSON.stringify(e)}\n\n`;
     for (const c of this.clients) c.write(line);
   }
@@ -210,6 +226,7 @@ export class Office {
         mode: this.mode,
         approver: this.approver,
         events: this.history,
+        accounts: this.latestAccounts,
       };
       res.write(`data: ${JSON.stringify(snap)}\n\n`);
       this.clients.add(res);

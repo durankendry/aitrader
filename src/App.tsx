@@ -2,8 +2,10 @@ import { useState } from "react";
 import DashboardTab from "./tabs/DashboardTab";
 import PhantomWalletTab from "./tabs/PhantomWalletTab";
 import OfficeTab from "./tabs/OfficeTab";
+import LiveTab from "./tabs/LiveTab";
 
 const TABS = [
+  { id: "live", label: "Live", render: () => <LiveTab /> },
   { id: "dashboard", label: "Dashboard", render: () => <DashboardTab /> },
   { id: "office", label: "KenAI Office", render: () => <OfficeTab /> },
   { id: "phantom", label: "Phantom Wallet", render: () => <PhantomWalletTab /> },
@@ -12,11 +14,11 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 export default function App() {
-  const [active, setActive] = useState<TabId>("dashboard");
+  const [active, setActive] = useState<TabId>("live");
   const tab = TABS.find((t) => t.id === active)!;
 
   return (
-    <div className={active === "office" ? "app wide" : "app"}>
+    <div className={active === "office" || active === "live" ? "app wide" : "app"}>
       <header className="app-header">
         <h1>AItrader</h1>
         <nav className="tabs" role="tablist">
