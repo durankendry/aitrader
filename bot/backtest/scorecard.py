@@ -72,7 +72,7 @@ def money(v) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bots", default="stocks,crypto", help="comma list: stocks,crypto,options,pump")
+    ap.add_argument("--bots", default="stocks,crypto", help="comma list: stocks,crypto,options,swing,pump")
     ap.add_argument("--days", type=int, default=0, help="only the last N days (0 = everything)")
     ap.add_argument("--capital", type=float, default=20.0)
     # Gate thresholds: defaults follow AIBotTrader/Risk Rules.md

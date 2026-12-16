@@ -95,6 +95,7 @@ export function loadConfig() {
     },
     // Options run on a SECOND Alpaca paper account (its own keys) so they never touch the stock bot's limits.
     options: optionsConfig(),
+    swing: swingConfig(),
     pump: {
       enabled: (process.env.PUMP_ENABLED || "no").toLowerCase() === "yes",
       mode: ((process.env.PUMP_MODE || "practice").toLowerCase() === "live" ? "live" : "practice") as "practice" | "live",
@@ -170,4 +171,41 @@ function optionsConfig() {
   };
 }
 
+function frac(name: string, fallback: number): number {
+  const n = num(name, fallback);
+  if (n > 1) throw new Error(`${name} must be between 0 and 1, got ${n}`);
+  return n;
+}
+
+function swingConfig() {
+  const enabled = yes("SWING_ENABLED");
+  const keyId = process.env.SWING_ALPACA_KEY_ID || "";
+  const secret = process.env.SWING_ALPACA_SECRET_KEY || "";
+  if (enabled && (!keyId || !secret)) {
+    throw new Error(
+      `SWING_ENABLED=yes needs SWING_ALPACA_KEY_ID and SWING_ALPACA_SECRET_KEY from its own Alpaca PAPER account (put them in ${SECRETS_FILE}).`,
+    );
+  }
+  if (enabled && (keyId === process.env.ALPACA_KEY_ID || keyId === process.env.OPTIONS_ALPACA_KEY_ID)) {
+    throw new Error("Swing must use its own paper account: the day bot would sell its holdings at the close (SWING_ALPACA_KEY_ID is reused).");
+  }
+  return {
+    enabled,
+    // Paper only. Going live needs a Risk Rules decision first (the swing worst drop was -10% to -23%).
+    alpaca: { keyId, secret, tradingUrl: "https://paper-api.alpaca.markets", dataUrl: "https://data.alpaca.markets" },
+    symbols: list(process.env.SWING_SYMBOLS || "SPY,QQQ,IWM,EFA,VGK,TLT,GLD"),
+    capitalUsd: num("SWING_CAPITAL_USD", 20), // the slice of the paper account the swing bot manages
+    trendSma: num("SWING_TREND_SMA", 150),
+    rotationLookback: num("SWING_ROTATION_LOOKBACK", 63),
+    rotationTop: num("SWING_ROTATION_TOP", 2),
+    trendShare: frac("SWING_TREND_SHARE", 0.5), // rest goes to rotation
+    runMinBeforeClose: num("SWING_RUN_MIN_BEFORE_CLOSE", 15),
+    maxWeight: frac("SWING_MAX_WEIGHT", 0.4), // most of the slice in one ETF
+    stopPct: num("SWING_STOP_PCT", 20), // emergency stop below the average entry
+    maxDrawdownPct: num("SWING_MAX_DRAWDOWN_PCT", 25), // stop buying below this drop from the peak
+    stateFile: process.env.SWING_STATE_FILE || "D:\\obsid\\data\\swing\\state.json",
+  };
+}
+
+export type SwingConfig = ReturnType<typeof swingConfig>;
 export type Config = ReturnType<typeof loadConfig>;
