@@ -113,6 +113,16 @@ It runs on a **second Alpaca paper account** so its bigger paper dollars never t
 
 Telegram: `/options` status, `/optionsstop` no new trades, `/optionsstart` resume. `/stop` and `/flatten` also cover options.
 
+## Swing ETF paper bot
+
+Optional (`SWING_ENABLED=yes`). **Paper only.** These are the two strategies that passed the swing backtest (`backtest/swing_test.py`, walk-forward 2011-2026): **trend** (hold each ETF while it is above its 150-day average) and **rotation** (at each month end, hold the 2 ETFs with the best 63-day return, only if it is positive). Half the money follows each. ETFs: SPY, QQQ, IWM, EFA, VGK (Europe), TLT, GLD.
+
+Once a day, 15 minutes before the close, it works out today's plan, sells what is out of it, and sends every buy through the KenAI chain (Head Trader, Risk, Kenai or you, Execution, Auditor). It manages a `SWING_CAPITAL_USD` slice ($20 by default) of its **own Alpaca paper account**, because the day bot sells every stock at the close. Hard rules (`src/swing/rules.ts`): never add to a losing position, an emergency stop 20% under the entry, no new buys after a 25% drop from the peak, no buying without cash, and no orders under $1. Its state (cash, peak) lives in `D:\obsid\data\swing\state.json`.
+
+Setup: open a third paper account in the Alpaca dashboard (account menu, **Open New Paper Account**), make API keys there, and put them in `D:\obsid\secrets\aitrader.env` as `SWING_ALPACA_KEY_ID` and `SWING_ALPACA_SECRET_KEY`, then set `SWING_ENABLED=yes`.
+
+Telegram: `/swing` status, `/swingstop` no new buys, `/swingstart` resume. `/stop` and `/flatten` also cover swing. Grade it with `backtest\scorecard.py --bots swing`.
+
 ## Pump.fun (high risk)
 
 Optional. Day-trades hot Solana memecoins on pump.fun. Most of these coins go to zero and rugs happen within a single block; only use money you are fine losing.

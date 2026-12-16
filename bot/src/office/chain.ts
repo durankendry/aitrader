@@ -127,6 +127,8 @@ export interface ChainDeps {
   /** Publishes the ticket's new state and a line from the desk that handled it. */
   update: (t: Ticket, agent: AgentId, text: string) => void;
   now?: () => Date;
+  /** Head Trader rules for this desk (defaults to HEAD_TRADER_RULES). */
+  headTraderRules?: typeof HEAD_TRADER_RULES;
 }
 
 function stamp(t: Ticket, agent: AgentId, r: Review, now: Date) {
@@ -137,7 +139,8 @@ function stamp(t: Ticket, agent: AgentId, r: Review, now: Date) {
 export async function runChain(t: Ticket, d: ChainDeps): Promise<Ticket> {
   const now = d.now ?? (() => new Date());
   t.approver = d.approver;
-  d.update(t, "analyst", `Ticket #${t.id}: buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, stop $${t.stop.toFixed(2)}, target $${t.target.toFixed(2)}. ${t.reason}`);
+  const target = t.target > 0 ? `target $${t.target.toFixed(2)}` : "no fixed target";
+  d.update(t, "analyst", `Ticket #${t.id}: buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, stop $${t.stop.toFixed(2)}, ${target}. ${t.reason}`);
 
   const reject = (agent: AgentId, r: Review) => {
     stamp(t, agent, r, now());
@@ -147,7 +150,7 @@ export async function runChain(t: Ticket, d: ChainDeps): Promise<Ticket> {
   };
 
   t.desk = "headtrader";
-  const ht = headTraderReview(t, d.mem, now());
+  const ht = headTraderReview(t, d.mem, now(), d.headTraderRules);
   if (!ht.ok) return reject("headtrader", ht);
   stamp(t, "headtrader", ht, now());
   t.desk = "risk";

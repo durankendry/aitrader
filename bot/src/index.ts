@@ -13,8 +13,10 @@ import { NewsScanner } from "./news/scanner.ts";
 import { OptionsTrader } from "./options/trader.ts";
 import type { Position } from "./alpaca.ts";
 import { Office, officeConfigFromEnv } from "./office/office.ts";
-import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain } from "./office/chain.ts";
-import type { AgentId } from "./office/types.ts";
+import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain, type KenaiContext, type Review } from "./office/chain.ts";
+import type { AgentId, Ticket } from "./office/types.ts";
+import type { Limits } from "./config.ts";
+import { SwingTrader } from "./swing/trader.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
@@ -23,6 +25,7 @@ const state: BotState = { halted: false };
 let pump: PumpTrader | null = null;
 let news: NewsScanner | null = null;
 let options: OptionsTrader | null = null;
+let swing: SwingTrader | null = null;
 const journal = Journal.fromEnv();
 const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
 const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
@@ -76,6 +79,18 @@ const notifyAs = (agent: AgentId) => (msg: string) => {
   return notify(msg);
 };
 
+/** Final sign-off: Kenai's rules, or kendry by Telegram when the CEO is the approver (silence = veto). */
+async function signOffTicket(t: Ticket, ctx: KenaiContext, limits: Limits, rules?: { maxFillsPerHour: number; dayLossShare: number }, label: string = cfg.mode): Promise<Review> {
+  if (t.approver === "kenai") return kenaiReview(t, ctx, limits, rules);
+  const target = t.target > 0 ? `target $${t.target.toFixed(2)}` : "no fixed target";
+  await tg?.send(
+    `🧾 Ticket #${t.id} needs your sign-off (${label}): buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, ` +
+      `stop $${t.stop.toFixed(2)}, ${target}.\nHead Trader ✅ Risk ✅. ` +
+      `Reply /approve ${t.id} or /veto ${t.id} (no answer in ${office.cfg.ceoTimeoutSec}s = veto).`,
+  );
+  return office.askCeo(t);
+}
+
 async function reportFill(order: Order, why: string): Promise<Order> {
   await new Promise((r) => setTimeout(r, 3000));
   const o = await alpaca.getOrder(order.id).catch(() => order);
@@ -112,6 +127,7 @@ async function handleCommand(text: string) {
     case "positions":
       await tg?.send(await statusText());
       if (options) await tg?.send(await options.status());
+      if (swing) await tg?.send(await swing.status());
       return pump && tg?.send(pump.status());
     case "news":
       return tg?.send(news ? news.status() : "News scanner is off (NEWS_ENABLED=no).");
@@ -129,6 +145,14 @@ async function handleCommand(text: string) {
     case "optionsstart":
       if (options) options.halted = false;
       return notify("▶️ Options: trading news again.");
+    case "swing":
+      return tg?.send(swing ? await swing.status() : "Swing bot is off (SWING_ENABLED=no).");
+    case "swingstop":
+      if (swing) swing.halted = true;
+      return notify("⛔ Swing: no new buys. Holdings stay; sells and the emergency stop still run.");
+    case "swingstart":
+      if (swing) swing.halted = false;
+      return notify("▶️ Swing: buying again at the next rebalance.");
     case "pump":
       return tg?.send(pump ? pump.status() : "Pump.fun trading is off (PUMP_ENABLED=no).");
     case "pumpstop":
@@ -143,6 +167,7 @@ async function handleCommand(text: string) {
     case "stop":
       if (pump) pump.paused = true;
       if (options) options.halted = true;
+      if (swing) swing.halted = true;
       state.halted = true;
       state.haltReason = "stopped from phone";
       return notify("⛔ Stopped. No new trades. Open positions are kept; send /flatten to sell everything.");
@@ -150,6 +175,7 @@ async function handleCommand(text: string) {
     case "resume":
       if (pump) pump.paused = false;
       if (options) options.halted = false;
+      if (swing) swing.halted = false;
       state.halted = false;
       state.haltReason = undefined;
       return notify("▶️ Resumed. The bot may open new trades again.");
@@ -182,6 +208,10 @@ async function handleCommand(text: string) {
         options.halted = true;
         await options.closeAll("sell-everything from phone (/flatten)");
       }
+      if (swing) {
+        swing.halted = true;
+        await swing.closeAll("sell-everything from phone (/flatten)");
+      }
       await closeAllAndJournal("sell-everything from phone (/flatten)");
       return notify("🧯 Cancelled all orders, sold all positions, and stopped. Send /start to resume.");
     default:
@@ -189,6 +219,7 @@ async function handleCommand(text: string) {
         "Commands:\n/status – account and positions\n/office – KenAI ticket count\n/approve <n> · /veto <n> – sign off on a ticket\n/stop – no new trades\n/start – resume\n/flatten – sell everything and stop\n" +
           "/news – latest scored headlines\n/newsoff · /newson – pause or resume news alerts\n" +
           "/options – options paper bot\n/optionsstop · /optionsstart – options on or off\n" +
+          "/swing – swing ETF paper bot\n/swingstop · /swingstart – swing buys off or on\n" +
           "/pump – pump.fun status\n/pumpstop – no new pump.fun buys\n/pumpstart – resume pump.fun\n/pumpsell – sell all pump.fun coins",
       );
   }
@@ -289,17 +320,7 @@ async function tick() {
         acct = await alpaca.account();
         return blockFor(crypto);
       },
-      signOff: async (t) => {
-        if (t.approver === "kenai") {
-          return kenaiReview(t, { dayPnl: dayPnl(acct), fillsLastHour: office.fillsLastHour() }, cfg.limits);
-        }
-        await tg?.send(
-          `🧾 Ticket #${t.id} needs your sign-off (${cfg.mode}): buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, ` +
-            `stop $${t.stop.toFixed(2)}, target $${t.target.toFixed(2)}.\nHead Trader ✅ Risk ✅. ` +
-            `Reply /approve ${t.id} or /veto ${t.id} (no answer in ${office.cfg.ceoTimeoutSec}s = veto).`,
-        );
-        return office.askCeo(t);
-      },
+      signOff: (t) => signOffTicket(t, { dayPnl: dayPnl(acct), fillsLastHour: office.fillsLastHour() }, cfg.limits),
       execute: async (t) => {
         const o = await reportFill(await alpaca.submitMarket(t.symbol, t.qty, "buy", crypto), `EMA crossed up. Ticket #${t.id}.`);
         return o.filled_avg_price ? `${o.qty} @ $${Number(o.filled_avg_price).toFixed(2)}` : `order ${o.status}`;
@@ -358,6 +379,10 @@ if (cfg.news.enabled) {
   await news.start();
 } else if (cfg.options.enabled) {
   log("Options bot needs the news scanner: set NEWS_ENABLED=yes. Options stay off.");
+}
+if (cfg.swing.enabled) {
+  swing = new SwingTrader(new Alpaca(cfg.swing.alpaca), cfg.swing, office, (t, ctx, limits, rules) => signOffTicket(t, ctx, limits, rules, "swing paper"), notifyAs("scout"), journal);
+  await swing.start();
 }
 if (cfg.pump.enabled) {
   pump = new PumpTrader(cfg.pump, notifyAs("pump"), journal);

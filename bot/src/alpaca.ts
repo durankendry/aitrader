@@ -8,7 +8,7 @@ export interface NewsItem { id: number; headline: string; summary: string; sourc
 export interface StockSnap { price: number; prevClose: number; dayChangePct: number }
 export interface OptionSnap { symbol: string; bid: number; ask: number; delta: number | null; iv: number | null }
 export interface Clock { isOpen: boolean; nextOpen: Date; nextClose: Date; now: Date }
-export interface Order { id: string; symbol: string; side: string; qty: string; status: string; filled_avg_price: string | null }
+export interface Order { id: string; symbol: string; side: string; qty: string; status: string; filled_avg_price: string | null; filled_qty?: string; notional?: string | null }
 
 export class Alpaca {
   constructor(private cfg: Config["alpaca"]) {}
@@ -73,6 +73,34 @@ export class Alpaca {
       method: "POST",
       body: JSON.stringify({ symbol, qty: String(qty), side, type: "market", time_in_force: crypto ? "gtc" : "day" }),
     });
+  }
+
+  /** Buy a dollar amount (fractional shares, market, day). Alpaca's minimum is $1. */
+  submitNotional(symbol: string, notional: number, side: "buy" | "sell"): Promise<Order> {
+    return this.trade<Order>("/v2/orders", {
+      method: "POST",
+      body: JSON.stringify({ symbol, notional: notional.toFixed(2), side, type: "market", time_in_force: "day" }),
+    });
+  }
+
+  /** Daily bars (split/dividend adjusted, IEX feed) for several stocks, oldest first. */
+  async dailyBars(symbols: string[], start: Date): Promise<Record<string, Bar[]>> {
+    const out: Record<string, Bar[]> = Object.fromEntries(symbols.map((s) => [s, []]));
+    let page: string | undefined;
+    do {
+      const q = new URLSearchParams({ symbols: symbols.join(","), timeframe: "1Day", start: start.toISOString(), limit: "10000", feed: "iex", adjustment: "all" });
+      if (page) q.set("page_token", page);
+      const r = await this.call<{ bars: Record<string, Bar[]> | null; next_page_token?: string | null }>(this.cfg.dataUrl, `/v2/stocks/bars?${q}`);
+      for (const [sym, bars] of Object.entries(r.bars ?? {})) out[sym] = [...(out[sym] ?? []), ...bars];
+      page = r.next_page_token ?? undefined;
+    } while (page);
+    return out;
+  }
+
+  /** Trading days (YYYY-MM-DD) between two dates, from Alpaca's market calendar. */
+  async tradingDays(start: string, end: string): Promise<string[]> {
+    const days = await this.trade<{ date: string }[]>(`/v2/calendar?start=${start}&end=${end}`);
+    return days.map((d) => d.date);
   }
 
   /** Buy orders placed since `since` (counts trades taken today, across restarts). */
