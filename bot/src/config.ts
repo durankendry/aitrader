@@ -25,6 +25,9 @@ function num(name: string, fallback: number): number {
 }
 
 export interface Limits {
+  riskPerTradeUsd: number;
+  maxTradesPerDay: number;
+  weeklyLossLimitUsd: number;
   maxPositionUsd: number;
   maxOpenPositions: number;
   dailyLossLimitUsd: number;
@@ -38,10 +41,14 @@ export function loadConfig() {
   if (mode === "live" && process.env.ALLOW_LIVE !== "yes") {
     throw new Error("Live trading is locked. Set ALLOW_LIVE=yes only after weeks of paper results you trust.");
   }
+  // Defaults follow AIBotTrader/Risk Rules.md in the Kenai vault ($20 capital).
   const limits: Limits = {
-    maxPositionUsd: num("MAX_POSITION_USD", 1000),
-    maxOpenPositions: num("MAX_OPEN_POSITIONS", 3),
-    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 200),
+    riskPerTradeUsd: num("RISK_PER_TRADE_USD", 0.2),
+    maxTradesPerDay: num("MAX_TRADES_PER_DAY", 3),
+    weeklyLossLimitUsd: num("WEEKLY_LOSS_LIMIT_USD", 1.2),
+    maxPositionUsd: num("MAX_POSITION_USD", 15),
+    maxOpenPositions: num("MAX_OPEN_POSITIONS", 1),
+    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 0.6),
     stopLossPct: num("STOP_LOSS_PCT", 1),
     takeProfitPct: num("TAKE_PROFIT_PCT", 2),
   };

@@ -71,6 +71,20 @@ export class Alpaca {
     });
   }
 
+  /** Buy orders placed since `since` (counts trades taken today, across restarts). */
+  async buysSince(since: Date): Promise<number> {
+    const q = new URLSearchParams({ status: "all", after: since.toISOString(), limit: "200", direction: "desc" });
+    const orders = await this.trade<Order[]>(`/v2/orders?${q}`);
+    return orders.filter((o) => o.side === "buy" && o.status !== "canceled" && o.status !== "rejected").length;
+  }
+
+  /** Profit or loss over roughly the last 7 days. */
+  async weekPnl(currentEquity: number): Promise<number> {
+    const h = await this.trade<{ equity: (number | null)[] }>("/v2/account/portfolio/history?period=1W&timeframe=1D");
+    const first = (h.equity ?? []).find((e) => e != null && e > 0);
+    return first ? currentEquity - first : 0;
+  }
+
   getOrder(id: string): Promise<Order> { return this.trade<Order>(`/v2/orders/${id}`); }
 
   closePosition(symbol: string): Promise<Order> {

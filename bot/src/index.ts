@@ -2,7 +2,7 @@
 // enforces hard safety limits, and reports to Telegram.
 import { Alpaca, type Order } from "./alpaca.ts";
 import { loadConfig } from "./config.ts";
-import { blockReason, cryptoQtyFor, dayPnl, exitReason, normSymbol, sharesFor, type BotState } from "./risk.ts";
+import { blockReason, dayPnl, exitReason, normSymbol, qtyFor, type BotState } from "./risk.ts";
 import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
 import { PumpTrader } from "./pump/trader.ts";
@@ -147,23 +147,26 @@ async function tick() {
 
   // Entries: crypto any time, stocks only inside the regular session window.
   let openCount = held.size;
+  const midnight = new Date(clock.now);
+  midnight.setHours(0, 0, 0, 0);
+  let tradesToday = await alpaca.buysSince(midnight);
+  const weekPnl = await alpaca.weekPnl(acct.equity);
   const candidates = [...cfg.cryptoSymbols, ...(stocksActive ? cfg.symbols : [])];
   for (const symbol of candidates) {
     if (held.has(normSymbol(symbol))) continue;
     const crypto = isCrypto(symbol);
     const block = crypto
-      ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity)
-      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen);
+      ? blockReason(state, acct, openCount, cfg.limits, Infinity, Infinity, tradesToday, weekPnl)
+      : blockReason(state, acct, openCount, cfg.limits, minutesToClose, minutesSinceOpen, tradesToday, weekPnl);
     if (block) continue;
     const bars = await barsFor(symbol);
     if (emaCrossSignal(bars) !== "buy") continue;
     const price = bars[bars.length - 1].c;
-    const qty = crypto
-      ? cryptoQtyFor(price, cfg.limits, acct.buyingPower)
-      : sharesFor(price, cfg.limits, acct.buyingPower);
+    const qty = qtyFor(price, cfg.limits, acct.buyingPower, crypto ? 6 : 4);
     if (!(qty > 0)) continue;
     await reportFill(await alpaca.submitMarket(symbol, qty, "buy", crypto), "EMA crossed up.");
     openCount++;
+    tradesToday++;
     acct = await alpaca.account();
   }
 }

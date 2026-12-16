@@ -16,29 +16,36 @@ export function blockReason(
   limits: Limits,
   minutesToClose: number,
   minutesSinceOpen: number,
+  tradesToday = 0,
+  weekPnl = 0,
 ): string | null {
   if (state.halted) return `halted${state.haltReason ? `: ${state.haltReason}` : ""}`;
   if (account.tradingBlocked) return "account is blocked from trading";
   if (dayPnl(account) <= -limits.dailyLossLimitUsd) return "daily loss limit reached";
+  if (weekPnl <= -limits.weeklyLossLimitUsd) return "weekly loss limit reached";
+  if (tradesToday >= limits.maxTradesPerDay) return "max trades for today reached";
   if (openPositions >= limits.maxOpenPositions) return "max open positions reached";
   if (minutesSinceOpen < 15) return "first 15 minutes after the open";
   if (minutesToClose < 30) return "last 30 minutes before the close";
   return null;
 }
 
-/** Whole shares to buy, capped by the per-position limit and buying power. */
-export function sharesFor(price: number, limits: Limits, buyingPower: number): number {
-  if (!(price > 0)) return 0;
-  const budget = Math.min(limits.maxPositionUsd, buyingPower * 0.95);
-  return Math.max(0, Math.floor(budget / price));
+/**
+ * Dollars to put into one trade: the most you can lose at the stop-loss is riskPerTradeUsd,
+ * capped by maxPositionUsd and buying power. E.g. $0.20 risk / 1% stop = $20, capped at $15.
+ */
+export function positionBudget(limits: Limits, buyingPower: number): number {
+  const byRisk = limits.riskPerTradeUsd / (limits.stopLossPct / 100);
+  return Math.min(byRisk, limits.maxPositionUsd, buyingPower * 0.95);
 }
 
-/** Crypto quantity (fractional, 6 decimals), same caps. Returns 0 under Alpaca's ~$10 practical minimum. */
-export function cryptoQtyFor(price: number, limits: Limits, buyingPower: number): number {
+/** Fractional quantity for a trade (4 decimals for stocks, 6 for crypto). 0 if under the $1 minimum. */
+export function qtyFor(price: number, limits: Limits, buyingPower: number, decimals = 4): number {
   if (!(price > 0)) return 0;
-  const budget = Math.min(limits.maxPositionUsd, buyingPower * 0.95);
-  if (budget < 10) return 0;
-  return Math.floor((budget / price) * 1e6) / 1e6;
+  const budget = positionBudget(limits, buyingPower);
+  if (budget < 1) return 0;
+  const f = 10 ** decimals;
+  return Math.floor((budget / price) * f) / f;
 }
 
 /** Positions report crypto as "BTCUSD"; config uses "BTC/USD". Compare with this. */

@@ -7,10 +7,11 @@ A day-trading bot that trades stocks on an **Alpaca paper account** (fake money)
 - Every minute during market hours it checks each stock in `SYMBOLS` on 5-minute bars.
 - **Crypto runs 24/7**, nights and weekends included: `CRYPTO_SYMBOLS` (default BTC/USD, ETH/USD, SOL/USD) uses the same strategy and limits. Crypto positions are not sold at the stock market close. Set `CRYPTO_SYMBOLS=` (empty) to turn it off.
 - **Test strategy:** buys when the 9-bar EMA crosses above the 21-bar EMA, sells when it crosses back below. It is there to prove the system works on paper, not to make money.
-- **Safety limits (plain code, not AI):**
-  - at most `MAX_POSITION_USD` per symbol and `MAX_OPEN_POSITIONS` at once
-  - sells a position at `STOP_LOSS_PCT` down or `TAKE_PROFIT_PCT` up
-  - after losing `DAILY_LOSS_LIMIT_USD` in a day it sells everything and stops
+- **Safety limits (plain code, not AI), matching your vault's Risk Rules by default:**
+  - each trade is sized so hitting the stop loses at most `RISK_PER_TRADE_USD` ($0.20), and never more than `MAX_POSITION_USD` ($15). Fractional shares make that possible.
+  - at most `MAX_OPEN_POSITIONS` (1) at once and `MAX_TRADES_PER_DAY` (3)
+  - sells a position at `STOP_LOSS_PCT` (1%) down or `TAKE_PROFIT_PCT` (2%) up, so 2:1 reward-to-risk
+  - after losing `DAILY_LOSS_LIMIT_USD` ($0.60) in a day it sells everything and stops; no new trades after losing `WEEKLY_LOSS_LIMIT_USD` ($1.20) over 7 days
   - no new trades in the first 15 or last 30 minutes of the session
   - sells all stock positions 10 minutes before the close (no overnight stock holds)
   - live trading is refused unless you set both `ALPACA_MODE=live` and `ALLOW_LIVE=yes`
