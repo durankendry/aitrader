@@ -99,6 +99,8 @@ npm run dev
 
 Open http://localhost:5173 and click **KenAI Office**. If the bot isn't running, the tab plays a made-up demo day so you can still see it; press **Connect to bot** once the bot is up.
 
+**Live tab:** the same stream also carries every bot's trades and, every 15 seconds (`LIVE_POLL_SEC`), the balance and open positions of each account it trades: the main Alpaca account, the options and swing paper accounts (when those bots are on), and the pump.fun wallet. Buys show up when the bot spots a new position; sells come from the journal with their real P&L. The dashboard only reads this stream: keys stay in `D:\obsid\secrets` and never reach the browser.
+
 ## EU session (European stocks in US pre-market)
 
 Optional (`EU_ENABLED=yes`), **paper only** for now. Alpaca doesn't let personal accounts trade on Europe's exchanges, but many big European companies are also listed in the US (ASML, SAP, Novo Nordisk `NVO`, Shell `SHEL`, AstraZeneca `AZN`) and so are Europe ETFs (`VGK`, `EZU`). US pre-market runs 4:00 to 9:30 AM ET, which is while Frankfurt, Paris and Amsterdam are open, so European news moves these names then.

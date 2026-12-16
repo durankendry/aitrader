@@ -34,9 +34,10 @@ function reduce(s: State, a: Action): State {
       next.bubble[e.agent] = { text: e.text, at };
     } else if (e.type === "status") {
       next.status[e.agent] = { status: e.status, note: e.note };
-    } else {
+    } else if (e.type === "ticket") {
       next.tickets[e.ticket.id] = { ...e.ticket, seenAt: at };
-    }
+    } // trade and accounts events belong to the Live tab
+
   }
   next.feed = next.feed.slice(-150);
   const ids = Object.keys(next.tickets).map(Number).sort((x, y) => x - y);

@@ -18,6 +18,7 @@ import type { AgentId, Ticket } from "./office/types.ts";
 import type { Limits } from "./config.ts";
 import { SwingTrader } from "./swing/trader.ts";
 import { euWindow, limitPrice, thinReason } from "./eu/session.ts";
+import { LiveFeed, alpacaSource, closeFromRecord } from "./office/live.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
@@ -27,7 +28,8 @@ let pump: PumpTrader | null = null;
 let news: NewsScanner | null = null;
 let options: OptionsTrader | null = null;
 let swing: SwingTrader | null = null;
-const journal = Journal.fromEnv();
+// No vault on this PC (or JOURNAL=off): still feed closed trades to the Live tab, just don't write notes.
+const journal = Journal.fromEnv() ?? Journal.feedOnly();
 const entryTimes = new Map<string, Date>(); // normalized symbol -> when the bot bought it
 const cryptoSet = new Set(cfg.cryptoSymbols.map(normSymbol));
 // EU session (US-listed European stocks in US pre-market). Filled in at startup with the symbols
@@ -40,6 +42,9 @@ const STRATEGY = "EMA 9/21 crossover (test)";
 // KenAI: every new trade walks the chain of command (see office/chain.ts); the office view streams it.
 const office = new Office(officeConfigFromEnv(), cfg.mode);
 const deskMemory = newDeskMemory();
+// Live tab: closed trades from every bot (they all write to the journal) and account balances.
+Journal.onRecord((r) => office.trade(closeFromRecord(r)));
+const live = new LiveFeed(office);
 
 /** Log a closed Alpaca position to the vault journal. */
 function journalClose(p: Position, exitPrice: number | null, why: string, approx = false) {
@@ -47,7 +52,6 @@ function journalClose(p: Position, exitPrice: number | null, why: string, approx
   const exit = exitPrice && exitPrice > 0 ? exitPrice : p.price;
   recordExit(deskMemory, sym, (exit - p.avgEntry) * p.qty, new Date()); // Head Trader cools off after losses
   office.say("auditor", `Closed ${p.symbol} on the books (${why}).`);
-  if (!journal) return;
   const crypto = cryptoSet.has(sym);
   const eu = euSet.has(sym);
   journal.record({
@@ -530,9 +534,29 @@ if (cfg.swing.enabled) {
   swing = new SwingTrader(new Alpaca(cfg.swing.alpaca), cfg.swing, office, (t, ctx, limits, rules) => signOffTicket(t, ctx, limits, rules, "swing paper"), notifyAs("scout"), journal);
   await swing.start();
 }
+live.add(
+  alpacaSource("main", `Alpaca ${cfg.mode} · stocks, EU, crypto`, alpaca, cfg.mode, (p) => {
+    const sym = normSymbol(p.symbol);
+    return cryptoSet.has(sym) || p.assetClass === "crypto" ? "crypto" : euSet.has(sym) ? "eu" : "stocks";
+  }),
+);
+if (options) live.add(alpacaSource("options", "Alpaca paper · options", new Alpaca(cfg.options.alpaca), "paper", () => "options"));
+if (swing) live.add(alpacaSource("swing", "Alpaca paper · swing ETFs", new Alpaca(cfg.swing.alpaca), "paper", () => "swing"));
 if (cfg.pump.enabled) {
   pump = new PumpTrader(cfg.pump, notifyAs("pump"), journal);
+  const pt = pump;
+  pt.onOpen = (t) => office.trade(t);
+  live.add({
+    id: "pump",
+    label: `pump.fun wallet (${cfg.pump.mode})`,
+    reportsOpens: true,
+    read: async () => {
+      const s = pt.snapshot();
+      return { id: "pump", label: `pump.fun wallet (${s.mode})`, kind: "solana", mode: s.mode, unit: "SOL", equity: s.balanceSol, dayPnl: s.dayPnl, cash: s.balanceSol, positions: s.positions };
+    },
+  });
   office.status("pump", "working", `hunting pump.fun (${cfg.pump.mode})`);
   await pump.start();
 }
+live.start(Number(process.env.LIVE_POLL_SEC) || 15);
 await Promise.all([tradingLoop(), commandLoop()]);

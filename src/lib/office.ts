@@ -33,11 +33,48 @@ export interface Ticket {
   approver: Approver; // who gives the final sign-off
   createdAt: string;
 }
+export type BotId = "stocks" | "eu" | "crypto" | "options" | "swing" | "pump";
+export type Unit = "$" | "SOL";
+export interface LiveTrade {
+  bot: BotId;
+  action: "open" | "close";
+  symbol: string;
+  size: string;
+  price: number | null;
+  pnl: number | null;
+  unit: Unit;
+  account: "paper" | "live" | "practice";
+  reason: string;
+  link?: string;
+}
+export interface LivePosition { bot: BotId; symbol: string; size: string; entry: number | null; price: number | null; pnl: number | null; unit: Unit; link?: string }
+export interface LiveAccount {
+  id: "main" | "options" | "swing" | "pump";
+  label: string;
+  kind: "alpaca" | "solana";
+  mode: "paper" | "live" | "practice";
+  unit: Unit;
+  equity: number | null;
+  dayPnl: number | null;
+  cash: number | null;
+  positions: LivePosition[];
+  error?: string;
+  updated: string;
+}
 export type OfficeEvent =
   | { type: "say"; t: string; agent: AgentId; text: string }
   | { type: "status"; t: string; agent: AgentId; status: AgentStatus; note?: string }
-  | { type: "ticket"; t: string; ticket: Ticket };
-export interface Snapshot { type: "snapshot"; t: string; mode: "paper" | "live"; approver: Approver; events: OfficeEvent[] }
+  | { type: "ticket"; t: string; ticket: Ticket }
+  | { type: "trade"; t: string; trade: LiveTrade }
+  | { type: "accounts"; t: string; accounts: LiveAccount[] };
+export interface Snapshot {
+  type: "snapshot";
+  t: string;
+  mode: "paper" | "live";
+  approver: Approver;
+  events: OfficeEvent[];
+  accounts?: LiveAccount[]; // missing on bots older than the Live tab
+}
 
 export interface AgentInfo { id: AgentId; role: string; icon: string; room: string; x: number; y: number; blurb: string }
 

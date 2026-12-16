@@ -45,13 +45,27 @@ export function rMultiple(pnl: number, riskUsd?: number): number | null {
   return riskUsd && riskUsd > 0 ? pnl / riskUsd : null;
 }
 
+type TradeListener = (t: TradeRecord) => void;
+
 export class Journal {
+  private static listeners: TradeListener[] = [];
+
+  /** Called for every closed trade on every bot, even when vault journaling is off (feeds the Live tab). */
+  static onRecord(fn: TradeListener) {
+    Journal.listeners.push(fn);
+  }
+
   constructor(
-    private vaultDir: string, // e.g. D:\obsid\Kenai Vault\AIBotTrader\Journal
-    private dataDir: string, // e.g. D:\obsid\data\journal
+    private vaultDir: string | null, // e.g. D:\obsid\Kenai Vault\AIBotTrader\Journal; null = don't write files
+    private dataDir: string | null, // e.g. D:\obsid\data\journal
   ) {
-    mkdirSync(join(vaultDir, "Trades"), { recursive: true });
-    mkdirSync(dataDir, { recursive: true });
+    if (vaultDir) mkdirSync(join(vaultDir, "Trades"), { recursive: true });
+    if (dataDir) mkdirSync(dataDir, { recursive: true });
+  }
+
+  /** A journal that writes nothing to disk but still tells listeners about closed trades. */
+  static feedOnly(): Journal {
+    return new Journal(null, null);
   }
 
   /** Default locations when the vault exists on this PC; null when journaling is off or there is no vault. */
@@ -64,6 +78,14 @@ export class Journal {
   }
 
   record(t: TradeRecord): void {
+    for (const fn of Journal.listeners) {
+      try {
+        fn(t);
+      } catch (e) {
+        console.error("journal listener:", e instanceof Error ? e.message : e);
+      }
+    }
+    if (!this.vaultDir || !this.dataDir) return;
     try {
       const day = localDay(t.exitTime);
       const row: Row = { ...t, entryTime: t.entryTime?.toISOString() ?? null, exitTime: t.exitTime.toISOString() };
@@ -77,7 +99,7 @@ export class Journal {
   }
 
   private dataFile(day: string) {
-    return join(this.dataDir, `${day}.json`);
+    return join(this.dataDir!, `${day}.json`);
   }
 
   private load(day: string): Row[] {
@@ -135,7 +157,7 @@ ${t.entryReason}
 - What would I do differently?
 - Would I take this exact trade again?
 `;
-    writeFileSync(join(this.vaultDir, "Trades", `${name}.md`), body);
+    writeFileSync(join(this.vaultDir!, "Trades", `${name}.md`), body);
     return name;
   }
 }

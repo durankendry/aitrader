@@ -9,6 +9,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { exitReason, pickCoins, type HotCoin, type PumpLimits } from "./rules.ts";
 import { Scanner } from "./scanner.ts";
 import type { Journal } from "../journal.ts";
+import type { LivePosition, LiveTrade } from "../office/types.ts";
 
 const TRADE_URL = "https://pumpportal.fun/api/trade";
 const WS_URL = "wss://pumpportal.fun/api/data";
@@ -65,6 +66,8 @@ export class PumpTrader {
   private trades: number[] = [];
   private emptyScans = 0;
   private scanner: Scanner;
+  /** Live tab: told about every buy as it lands (sells reach it through the journal). */
+  onOpen: ((t: LiveTrade) => void) | null = null;
   paused = false;
 
   constructor(
@@ -232,6 +235,10 @@ export class PumpTrader {
     p.entry = p.last; // latest streamed price; 0 means "set on the next trade"
     p.peak = p.last;
     p.selling = false;
+    this.onOpen?.({
+      bot: "pump", action: "open", symbol: p.name, size: `${p.costSol.toFixed(4)} SOL`, price: p.entry || null, pnl: null,
+      unit: "SOL", account: this.cfg.mode, reason: p.why, link: `https://pump.fun/coin/${p.mint}`,
+    });
     await this.notify(
       `🟢 ${this.tag()}Bought ${p.name} for ${p.costSol.toFixed(4)} SOL · ${c.buyers5m} buyers/5m, ` +
         `+${c.change5mPct.toFixed(0)}%, mcap $${Math.round(c.mcapUsd).toLocaleString()}\nhttps://pump.fun/coin/${c.mint}`,
@@ -299,6 +306,22 @@ export class PumpTrader {
 
   async sellAll(reason = "sell-all from phone") {
     for (const p of [...this.positions.values()]) if (!p.selling) await this.sell(p, reason);
+  }
+
+  /** Read-only view for the Live tab: wallet balance, today's P&L and open coins (P&L estimated from market cap). */
+  snapshot(): { mode: "practice" | "live"; balanceSol: number; dayPnl: number; paused: boolean; positions: LivePosition[] } {
+    this.rollDay();
+    const positions = [...this.positions.values()].map((p) => ({
+      bot: "pump" as const,
+      symbol: p.name,
+      size: `${p.costSol.toFixed(4)} SOL`,
+      entry: p.entry || null,
+      price: p.last || null,
+      pnl: p.entry > 0 && p.last > 0 ? p.costSol * (p.last / p.entry - 1) : null,
+      unit: "SOL" as const,
+      link: `https://pump.fun/coin/${p.mint}`,
+    }));
+    return { mode: this.cfg.mode, balanceSol: this.balanceSol, dayPnl: this.dayPnl, paused: this.paused, positions };
   }
 
   status(): string {
