@@ -14,6 +14,7 @@ export type AgentId =
   | "execution" // the only desk that places orders
   | "auditor"; // writes everything down
 
+export type Approver = "kenai" | "ceo";
 export type AgentStatus = "idle" | "working" | "waiting" | "blocked";
 
 export interface Stamp {
@@ -38,7 +39,7 @@ export interface Ticket {
   desk: AgentId; // where the ticket is right now
   stamps: Stamp[];
   state: TicketState;
-  needsCeo: boolean;
+  approver: Approver; // who gives the final sign-off
   createdAt: string;
 }
 
@@ -52,6 +53,6 @@ export interface Snapshot {
   type: "snapshot";
   t: string;
   mode: "paper" | "live";
-  ceoPaper: boolean;
+  approver: Approver; // who signs off on trades in this mode
   events: OfficeEvent[];
 }

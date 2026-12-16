@@ -1,9 +1,9 @@
 // The KenAI chain of command for opening a trade:
-//   Scout -> Analyst -> Head Trader -> Risk Officer -> (CEO) -> Execution -> Auditor
+//   Scout -> Analyst -> Head Trader -> Risk Officer -> Kenai or the CEO -> Execution -> Auditor
 // Every desk is plain rules (no AI yet). The Risk Officer is risk.ts and nothing here can skip it:
 // it is asked again right before Execution places the order.
 import type { Limits } from "../config.ts";
-import type { AgentId, Ticket } from "./types.ts";
+import type { AgentId, Approver, Ticket } from "./types.ts";
 
 export interface Review {
   ok: boolean;
@@ -55,7 +55,7 @@ export function analystTicket(
     desk: "analyst",
     stamps: [],
     state: "open",
-    needsCeo: false,
+    approver: "kenai",
     createdAt: now.toISOString(),
   };
 }
@@ -91,14 +91,37 @@ export function riskOfficerReview(t: Ticket, blockReason: string | null, limits:
   return { ok: true, note: `$${atRisk.toFixed(2)} at risk, within limits` };
 }
 
+export interface KenaiContext {
+  dayPnl: number; // today's P&L in $
+  fillsLastHour: number; // tickets filled in the last 60 minutes
+}
+
+export const KENAI_RULES = { maxFillsPerHour: 2, dayLossShare: 0.5 };
+
+/**
+ * Kenai, Chief of Staff: the final sign-off when kendry has handed it over. Plain rules for now
+ * (a Claude brain can replace this later). It can only veto more, never allow more than Risk does.
+ */
+export function kenaiReview(t: Ticket, ctx: KenaiContext, limits: Limits, rules = KENAI_RULES): Review {
+  const guard = limits.dailyLossLimitUsd * rules.dayLossShare;
+  if (ctx.dayPnl <= -guard) {
+    return { ok: false, note: `down $${Math.abs(ctx.dayPnl).toFixed(2)} today, saving the rest of the daily limit` };
+  }
+  if (ctx.fillsLastHour >= rules.maxFillsPerHour) {
+    return { ok: false, note: `${ctx.fillsLastHour} trades in the last hour, slowing down` };
+  }
+  return { ok: true, note: `Kenai approved: ${t.symbol} fits today's plan` };
+}
+
 export interface ChainDeps {
   mem: DeskMemory;
   limits: Limits;
-  needsCeo: boolean;
+  /** Who gives the final sign-off: Kenai (rules) or the CEO (kendry). */
+  approver: Approver;
   /** Fresh blockReason from risk.ts (re-reads the account). */
   riskCheck: () => Promise<string | null>;
-  /** Resolves when kendry approves or vetoes, or vetoes on timeout. */
-  askCeo: (t: Ticket) => Promise<Review>;
+  /** Kenai's review, or waits for kendry (silence = veto). */
+  signOff: (t: Ticket) => Promise<Review>;
   /** Places the order; returns a fill note or throws. */
   execute: (t: Ticket) => Promise<string>;
   /** Publishes the ticket's new state and a line from the desk that handled it. */
@@ -113,7 +136,7 @@ function stamp(t: Ticket, agent: AgentId, r: Review, now: Date) {
 /** Walks a ticket through every desk. Returns the final ticket. */
 export async function runChain(t: Ticket, d: ChainDeps): Promise<Ticket> {
   const now = d.now ?? (() => new Date());
-  t.needsCeo = d.needsCeo;
+  t.approver = d.approver;
   d.update(t, "analyst", `Ticket #${t.id}: buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, stop $${t.stop.toFixed(2)}, target $${t.target.toFixed(2)}. ${t.reason}`);
 
   const reject = (agent: AgentId, r: Review) => {
@@ -134,21 +157,17 @@ export async function runChain(t: Ticket, d: ChainDeps): Promise<Ticket> {
   if (!risk.ok) return reject("risk", risk);
   stamp(t, "risk", risk, now());
 
-  if (t.needsCeo) {
-    t.desk = "ceo";
-    d.update(t, "risk", `Cleared #${t.id}: ${risk.note}. Needs the CEO's sign-off.`);
-    const ceo = await d.askCeo(t);
-    if (!ceo.ok) return reject("ceo", ceo);
-    stamp(t, "ceo", ceo, now());
-    // Time passed while waiting: Risk looks again with fresh numbers before anything is bought.
-    const again = riskOfficerReview(t, await d.riskCheck(), d.limits);
-    if (!again.ok) return reject("risk", again);
-    t.desk = "execution";
-    d.update(t, "ceo", `Approved #${t.id}. ${ceo.note}`);
-  } else {
-    t.desk = "execution";
-    d.update(t, "risk", `Cleared #${t.id}: ${risk.note}. Sending to Execution.`);
-  }
+  const who = t.approver;
+  t.desk = who;
+  d.update(t, "risk", `Cleared #${t.id}: ${risk.note}. Sending to ${who === "ceo" ? "the CEO" : "Kenai"} for sign-off.`);
+  const ok = await d.signOff(t);
+  if (!ok.ok) return reject(who, ok);
+  stamp(t, who, ok, now());
+  // Time may have passed (the CEO can take minutes): Risk looks again with fresh numbers before anything is bought.
+  const again = riskOfficerReview(t, await d.riskCheck(), d.limits);
+  if (!again.ok) return reject("risk", again);
+  t.desk = "execution";
+  d.update(t, who, `Approved #${t.id}: ${ok.note}. Sending to Execution.`);
 
   t.state = "approved";
   try {

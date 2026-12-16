@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   analystTicket,
   headTraderReview,
+  kenaiReview,
   newDeskMemory,
   recordExit,
   riskOfficerReview,
@@ -22,9 +23,9 @@ function deps(over: Partial<ChainDeps> = {}) {
   const d: ChainDeps = {
     mem: newDeskMemory(),
     limits,
-    needsCeo: false,
+    approver: "kenai",
     riskCheck: async () => null,
-    askCeo: async () => ({ ok: true, note: "CEO approved (test)" }),
+    signOff: async () => ({ ok: true, note: "Kenai approved (test)" }),
     execute: async () => {
       executed++;
       return "0.02 @ $500.00";
@@ -48,8 +49,8 @@ test("a clean ticket goes Head Trader -> Risk -> Execution and is filled", async
   const t = await runChain(ticket(), d);
   assert.equal(t.state, "filled");
   assert.equal(executed(), 1);
-  assert.deepEqual(t.stamps.map((s) => s.agent), ["headtrader", "risk", "execution"]);
-  assert.deepEqual(log.map((l) => l.agent), ["analyst", "headtrader", "risk", "execution"]);
+  assert.deepEqual(t.stamps.map((s) => s.agent), ["headtrader", "risk", "kenai", "execution"]);
+  assert.deepEqual(log.map((l) => l.agent), ["analyst", "headtrader", "risk", "kenai", "execution"]);
 });
 
 test("Risk Officer veto from risk.ts stops the order", async () => {
@@ -77,14 +78,21 @@ test("Head Trader cools off after two losses and after a recent exit on the symb
   assert.match(headTraderReview(ticket(), mem, now).note, /2 losing trades/);
 });
 
-test("CEO veto stops the order; approval makes Risk check again before buying", async () => {
-  const vetoed = deps({ needsCeo: true, askCeo: async () => ({ ok: false, note: "CEO vetoed (test)" }) });
+test("Kenai vetoes when down half the daily limit or after 2 fills in an hour", () => {
+  assert.equal(kenaiReview(ticket(), { dayPnl: -0.1, fillsLastHour: 1 }, limits).ok, true);
+  assert.match(kenaiReview(ticket(), { dayPnl: -0.3, fillsLastHour: 0 }, limits).note, /saving the rest/);
+  assert.match(kenaiReview(ticket(), { dayPnl: 0.5, fillsLastHour: 2 }, limits).note, /slowing down/);
+});
+
+test("a sign-off veto stops the order; approval makes Risk check again before buying", async () => {
+  const vetoed = deps({ approver: "ceo", signOff: async () => ({ ok: false, note: "CEO vetoed (test)" }) });
   const t1 = await runChain(ticket(), vetoed.d);
   assert.equal(t1.state, "rejected");
+  assert.equal(t1.stamps.at(-1)?.agent, "ceo");
   assert.equal(vetoed.executed(), 0);
 
   let checks = 0;
-  const late = deps({ needsCeo: true, riskCheck: async () => (++checks > 1 ? "max trades for today reached" : null) });
+  const late = deps({ approver: "ceo", riskCheck: async () => (++checks > 1 ? "max trades for today reached" : null) });
   const t2 = await runChain(ticket(), late.d);
   assert.equal(checks, 2);
   assert.equal(t2.state, "rejected");
@@ -97,11 +105,10 @@ test("a failed order is marked failed, not filled", async () => {
   assert.equal(t.state, "failed");
 });
 
-test("Office: live always needs the CEO; decisions resolve the waiting ticket; silence is a veto", async () => {
-  const cfg = { enabled: false, port: 0, origins: [], ceoPaper: false, ceoTimeoutSec: 0.05, dir: null };
-  assert.equal(new Office(cfg, "paper").ceoRequired, false);
-  assert.equal(new Office(cfg, "live").ceoRequired, true);
-  assert.equal(new Office({ ...cfg, ceoPaper: true }, "paper").ceoRequired, true);
+test("Office: approver per mode; CEO decisions resolve the waiting ticket; silence is a veto", async () => {
+  const cfg = { enabled: false, port: 0, origins: [], approverPaper: "kenai" as const, approverLive: "ceo" as const, ceoTimeoutSec: 0.05, dir: null };
+  assert.equal(new Office(cfg, "paper").approver, "kenai");
+  assert.equal(new Office(cfg, "live").approver, "ceo");
 
   const office = new Office(cfg, "live");
   const t: Ticket = ticket();

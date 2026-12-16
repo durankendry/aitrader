@@ -71,7 +71,7 @@ export default function OfficeTab() {
       (snap) => {
         if (!active) return;
         setSource("live");
-        setMode(snap.mode);
+        setMode(`${snap.mode} account · ${snap.approver === "kenai" ? "Kenai signs off" : "you sign off"}`);
         dispatch({ kind: "reset" });
         dispatch({ kind: "events", events: snap.events, live: false });
       },
@@ -120,7 +120,7 @@ export default function OfficeTab() {
           </p>
         </div>
         <div className="office-source">
-          {source === "live" && <span className="pill live">● Connected · {mode} account</span>}
+          {source === "live" && <span className="pill live">● Connected · {mode}</span>}
           {source === "demo" && (
             <>
               <span className="pill demo">Demo</span>

@@ -13,6 +13,7 @@ export type AgentId =
   | "ceo"
   | "execution"
   | "auditor";
+export type Approver = "kenai" | "ceo";
 export type AgentStatus = "idle" | "working" | "waiting" | "blocked";
 export interface Stamp { agent: AgentId; ok: boolean; note: string; t: string }
 export type TicketState = "open" | "approved" | "rejected" | "filled" | "failed";
@@ -29,14 +30,14 @@ export interface Ticket {
   desk: AgentId;
   stamps: Stamp[];
   state: TicketState;
-  needsCeo: boolean;
+  approver: Approver; // who gives the final sign-off
   createdAt: string;
 }
 export type OfficeEvent =
   | { type: "say"; t: string; agent: AgentId; text: string }
   | { type: "status"; t: string; agent: AgentId; status: AgentStatus; note?: string }
   | { type: "ticket"; t: string; ticket: Ticket };
-export interface Snapshot { type: "snapshot"; t: string; mode: "paper" | "live"; ceoPaper: boolean; events: OfficeEvent[] }
+export interface Snapshot { type: "snapshot"; t: string; mode: "paper" | "live"; approver: Approver; events: OfficeEvent[] }
 
 export interface AgentInfo { id: AgentId; role: string; icon: string; room: string; x: number; y: number; blurb: string }
 
@@ -49,13 +50,13 @@ export const AGENTS: AgentInfo[] = [
   { id: "headtrader", role: "Head Trader", icon: "🧑‍💼", room: "floor", x: 56, y: 24, blurb: "Approves or rejects tickets. Cools off after losses." },
   { id: "risk", role: "Risk Officer", icon: "🛡️", room: "floor", x: 56, y: 62, blurb: "risk.ts. Plain code, final veto. Nobody overrules it." },
   { id: "options", role: "Options Desk", icon: "🎯", room: "floor", x: 38, y: 66, blurb: "Paper options on confirmed news, separate account." },
-  { id: "ceo", role: "CEO", icon: "👑", room: "suite", x: 77, y: 24, blurb: "kendry. Signs off on live trades." },
-  { id: "kenai", role: "Kenai, Chief of Staff", icon: "🧭", room: "suite", x: 92, y: 24, blurb: "Runs the day and sends the daily memo." },
+  { id: "ceo", role: "CEO", icon: "👑", room: "suite", x: 77, y: 24, blurb: "kendry. Signs off on live trades until Kenai takes them over." },
+  { id: "kenai", role: "Kenai, Chief of Staff", icon: "🧭", room: "suite", x: 92, y: 24, blurb: "Runs the day, gives the final sign-off on trades, sends the daily memo." },
   { id: "execution", role: "Execution Desk", icon: "⚡", room: "back", x: 77, y: 70, blurb: "The only desk that places orders, and only fully stamped tickets." },
   { id: "auditor", role: "Auditor", icon: "📒", room: "back", x: 92, y: 70, blurb: "Writes every ticket and decision to the vault." },
 ];
 export const AGENT = Object.fromEntries(AGENTS.map((a) => [a.id, a])) as Record<AgentId, AgentInfo>;
-export const CHAIN: AgentId[] = ["scout", "analyst", "headtrader", "risk", "ceo", "execution", "auditor"];
+export const CHAIN: AgentId[] = ["scout", "analyst", "headtrader", "risk", "kenai", "execution", "auditor"];
 
 export const OFFICE_URL = (import.meta.env.VITE_OFFICE_URL as string | undefined) || "http://127.0.0.1:8787";
 
@@ -115,7 +116,7 @@ export interface Demo {
   decide(id: number, ok: boolean): void;
 }
 
-/** Runs a scripted, randomized day. Every second ticket needs the CEO; 30s of silence is a veto. */
+/** Runs a scripted, randomized paper day where Kenai gives the final sign-off. */
 export function startDemo(emit: (e: OfficeEvent) => void): Demo {
   let stopped = false;
   let id = 100;
@@ -129,14 +130,14 @@ export function startDemo(emit: (e: OfficeEvent) => void): Demo {
   };
   const step = (ms = 1800) => sleep(ms + Math.random() * 600);
 
-  async function oneTicket(n: number) {
+  async function oneTicket() {
     const [symbol, base] = pick(DEMO_SYMBOLS);
     const price = +(base * (1 + (Math.random() - 0.5) / 100)).toFixed(2);
     const qty = +((10 + Math.random() * 4) / price).toFixed(symbol.includes("/") ? 6 : 4);
     const t: Ticket = {
       id: ++id, symbol, side: "buy", qty, price, notional: qty * price,
       stop: price * 0.99, target: price * 1.02, reason: "EMA crossed up.", desk: "analyst",
-      stamps: [], state: "open", needsCeo: n % 2 === 1, createdAt: now(),
+      stamps: [], state: "open", approver: "kenai", createdAt: now(),
     };
     const stamp = (agent: AgentId, ok: boolean, note: string) => t.stamps.push({ agent, ok, note, t: now() });
     const reject = (agent: AgentId, note: string) => {
@@ -169,24 +170,15 @@ export function startDemo(emit: (e: OfficeEvent) => void): Demo {
     const atRisk = `$${(t.notional / 100).toFixed(2)} at risk, within limits`;
     stamp("risk", true, atRisk);
     status("risk", "idle", "desk open");
-    if (t.needsCeo) {
-      t.desk = "ceo";
-      push(t, "risk", `Cleared #${t.id}: ${atRisk}. Needs the CEO's sign-off.`);
-      status("ceo", "waiting", `Ticket #${t.id} needs you`);
-      const ok = await new Promise<boolean | null>((resolve) => {
-        waiting.set(t.id, resolve);
-        setTimeout(() => resolve(null), 30_000);
-      });
-      waiting.delete(t.id);
-      status("ceo", "idle");
-      if (ok !== true) return reject("ceo", ok === null ? "CEO vetoed (no answer in time)" : "CEO vetoed (dashboard)");
-      stamp("ceo", true, "CEO approved (dashboard)");
-      t.desk = "execution";
-      push(t, "ceo", `Approved #${t.id}. Risk re-checked: still within limits.`);
-    } else {
-      t.desk = "execution";
-      push(t, "risk", `Cleared #${t.id}: ${atRisk}. Sending to Execution.`);
-    }
+    t.desk = "kenai";
+    push(t, "risk", `Cleared #${t.id}: ${atRisk}. Sending to Kenai for sign-off.`);
+    status("kenai", "working", `reviewing #${t.id}`);
+    await step(1400);
+    status("kenai", "idle");
+    if (Math.random() < 0.12) return reject("kenai", "2 trades in the last hour, slowing down");
+    stamp("kenai", true, `Kenai approved: ${symbol} fits today's plan`);
+    t.desk = "execution";
+    push(t, "kenai", `Approved #${t.id}: ${symbol} fits today's plan. Sending to Execution.`);
     t.state = "approved";
     status("execution", "working", `placing #${t.id}`);
     await step(1400);
@@ -203,7 +195,7 @@ export function startDemo(emit: (e: OfficeEvent) => void): Demo {
   }
 
   (async () => {
-    say("kenai", "Good morning, CEO. KenAI is open (demo). Every second ticket will need your sign-off.");
+    say("kenai", "Good morning, CEO. KenAI is open (demo). I'm signing off on trades today.");
     status("scout", "working", "watching SPY, QQQ, BTC/USD, ETH/USD, SOL/USD");
     status("news", "working", "reading headlines");
     status("pump", "working", "hunting pump.fun (practice)");
@@ -215,7 +207,7 @@ export function startDemo(emit: (e: OfficeEvent) => void): Demo {
       else say("pump", pick(PUMP));
       await step(2000);
       if (stopped) break;
-      await oneTicket(n);
+      await oneTicket();
       if (n % 4 === 3) say("kenai", `Standup: ${n + 1} tickets so far in this demo.`);
     }
   })();

@@ -81,11 +81,11 @@ KenAI is the bot run as a small trading company with you as CEO. Every new stock
 | 📊 Analyst | Writes the ticket: size, stop, target, reason. |
 | 🧑‍💼 Head Trader | Approves or rejects. Rejects after 2 losing trades in a day, and for 30 min after exiting the same symbol. |
 | 🛡️ Risk Officer | `risk.ts`, plain code, final veto: all the safety limits above, plus a check that the ticket fits the $ cap and $ at-risk limit. |
-| 👑 CEO (you) | **Every live trade** waits for your `/approve <n>` or `/veto <n>` on Telegram (or the dashboard). No answer in 2 minutes = veto. Paper trades skip you unless `OFFICE_CEO_PAPER=yes`. After you approve, Risk checks again with fresh numbers. |
+| 🧭 Kenai | The final sign-off on paper **and** live trades, decided on the spot: it vetoes when the account is down half the daily loss limit ($0.30) or after 2 filled trades in the last hour, otherwise approves. After the sign-off, Risk checks again with fresh numbers. Want it back? Set `OFFICE_APPROVER_LIVE=ceo` (or `OFFICE_APPROVER_PAPER=ceo`) and trades wait for your `/approve <n>` or `/veto <n>` on Telegram or the dashboard; no answer in 2 minutes = veto. |
 | ⚡ Execution Desk | The only desk that places orders, and only fully stamped tickets. |
 | 📒 Auditor | Logs every finished ticket and its stamps to `AIBotTrader/Office/YYYY-MM-DD KenAI Office.md` in the vault. |
 
-The News Analyst, Pump Scout and Options Desk show up in the office too (their Telegram messages appear as them talking). Kenai, the Chief of Staff, posts a standup every 30 minutes and the close summary. All desks are rules for now; Claude can take over the Analyst and Head Trader later without touching the Risk Officer.
+The News Analyst, Pump Scout and Options Desk show up in the office too (their Telegram messages appear as them talking). Kenai also posts a standup every 30 minutes and the close summary. All desks are rules for now; Claude can take over the Analyst, Head Trader and Kenai later without touching the Risk Officer.
 
 Telegram: `/office` shows today's ticket count; `/approve <n>` and `/veto <n>` sign off on a ticket (the number can be left out when only one is waiting).
 

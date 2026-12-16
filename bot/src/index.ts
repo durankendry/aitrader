@@ -13,7 +13,7 @@ import { NewsScanner } from "./news/scanner.ts";
 import { OptionsTrader } from "./options/trader.ts";
 import type { Position } from "./alpaca.ts";
 import { Office, officeConfigFromEnv } from "./office/office.ts";
-import { analystTicket, newDeskMemory, recordExit, runChain } from "./office/chain.ts";
+import { analystTicket, kenaiReview, newDeskMemory, recordExit, runChain } from "./office/chain.ts";
 import type { AgentId } from "./office/types.ts";
 
 const cfg = loadConfig();
@@ -284,12 +284,15 @@ async function tick() {
     const done = await runChain(ticket, {
       mem: deskMemory,
       limits: cfg.limits,
-      needsCeo: office.ceoRequired,
+      approver: office.approver,
       riskCheck: async () => {
         acct = await alpaca.account();
         return blockFor(crypto);
       },
-      askCeo: async (t) => {
+      signOff: async (t) => {
+        if (t.approver === "kenai") {
+          return kenaiReview(t, { dayPnl: dayPnl(acct), fillsLastHour: office.fillsLastHour() }, cfg.limits);
+        }
         await tg?.send(
           `🧾 Ticket #${t.id} needs your sign-off (${cfg.mode}): buy ${t.qty} ${t.symbol} ~$${t.notional.toFixed(2)}, ` +
             `stop $${t.stop.toFixed(2)}, target $${t.target.toFixed(2)}.\nHead Trader ✅ Risk ✅. ` +
@@ -340,7 +343,7 @@ await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(",
 office.listen();
 office.say(
   "kenai",
-  `Good morning, CEO. KenAI is open (${cfg.mode}). ${office.ceoRequired ? "Every trade needs your sign-off." : "Paper trades run without you; live trades need your sign-off."}`,
+  `Good morning, CEO. KenAI is open (${cfg.mode}). ${office.approver === "kenai" ? "I'm signing off on trades today." : "Every trade needs your sign-off."}`,
 );
 setInterval(() => office.say("kenai", `Standup: ${office.standup()}`), 30 * 60_000).unref();
 if (cfg.news.enabled) {

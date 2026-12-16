@@ -4,15 +4,22 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { Review } from "./chain.ts";
-import type { AgentId, AgentStatus, OfficeEvent, Snapshot, Ticket } from "./types.ts";
+import type { AgentId, AgentStatus, Approver, OfficeEvent, Snapshot, Ticket } from "./types.ts";
 
 export interface OfficeConfig {
   enabled: boolean;
   port: number;
   origins: string[]; // dashboard pages allowed to read the stream and send CEO decisions
-  ceoPaper: boolean; // also ask the CEO on paper trades (live trades always ask)
+  approverPaper: Approver; // who signs off on paper trades
+  approverLive: Approver; // who signs off on live trades
   ceoTimeoutSec: number; // no answer in time = veto
   dir: string | null; // where the Auditor writes the daily office log (Obsidian)
+}
+
+function approverEnv(name: string, fallback: Approver): Approver {
+  const v = (process.env[name] || fallback).toLowerCase();
+  if (v !== "kenai" && v !== "ceo") throw new Error(`${name} must be kenai or ceo, got "${v}"`);
+  return v;
 }
 
 export function officeConfigFromEnv(): OfficeConfig {
@@ -25,7 +32,8 @@ export function officeConfigFromEnv(): OfficeConfig {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
-    ceoPaper: (process.env.OFFICE_CEO_PAPER || "no").toLowerCase() === "yes",
+    approverPaper: approverEnv("OFFICE_APPROVER_PAPER", "kenai"),
+    approverLive: approverEnv("OFFICE_APPROVER_LIVE", "kenai"),
     ceoTimeoutSec: Number(process.env.OFFICE_CEO_TIMEOUT_SEC) || 120,
     dir: dirEnv.toLowerCase() === "off" ? null : dirEnv || (existsSync(vault) ? join(vault, "AIBotTrader", "Office") : null),
   };
@@ -40,6 +48,7 @@ export class Office {
   private lastStatus = new Map<AgentId, string>();
   private nextId = 1;
   private statsDay = "";
+  private fills: number[] = [];
   readonly today = { tickets: 0, filled: 0, rejected: 0 };
 
   constructor(
@@ -68,9 +77,15 @@ export class Office {
     return `${tickets} ticket(s) today: ${filled} filled, ${rejected} rejected.`;
   }
 
-  /** Live trades always need the CEO. Paper only when OFFICE_CEO_PAPER=yes. */
-  get ceoRequired() {
-    return this.mode === "live" || this.cfg.ceoPaper;
+  /** Who signs off on trades in this mode: Kenai (rules) or the CEO (kendry). */
+  get approver(): Approver {
+    return this.mode === "live" ? this.cfg.approverLive : this.cfg.approverPaper;
+  }
+
+  /** Tickets filled in the last hour, for Kenai's pace check. */
+  fillsLastHour(now = Date.now()) {
+    this.fills = this.fills.filter((t) => now - t < 3_600_000);
+    return this.fills.length;
   }
 
   say(agent: AgentId, text: string) {
@@ -88,7 +103,10 @@ export class Office {
   ticket(t: Ticket, agent: AgentId, text: string) {
     this.say(agent, text);
     this.push({ type: "ticket", t: new Date().toISOString(), ticket: structuredClone(t) });
-    if (t.state === "filled") this.today.filled++;
+    if (t.state === "filled") {
+      this.today.filled++;
+      this.fills.push(Date.now());
+    }
     if (t.state === "rejected") this.today.rejected++;
     if (t.state === "filled" || t.state === "rejected" || t.state === "failed") this.audit(t);
   }
@@ -190,7 +208,7 @@ export class Office {
         type: "snapshot",
         t: new Date().toISOString(),
         mode: this.mode,
-        ceoPaper: this.cfg.ceoPaper,
+        approver: this.approver,
         events: this.history,
       };
       res.write(`data: ${JSON.stringify(snap)}\n\n`);
