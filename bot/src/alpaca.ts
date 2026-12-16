@@ -9,6 +9,7 @@ export interface StockSnap { price: number; prevClose: number; dayChangePct: num
 export interface OptionSnap { symbol: string; bid: number; ask: number; delta: number | null; iv: number | null }
 export interface Clock { isOpen: boolean; nextOpen: Date; nextClose: Date; now: Date }
 export interface Order { id: string; symbol: string; side: string; qty: string; status: string; filled_avg_price: string | null; filled_qty?: string; notional?: string | null }
+export interface Asset { symbol: string; name: string; tradable: boolean; fractionable: boolean; exchange: string }
 
 export class Alpaca {
   constructor(private cfg: Config["alpaca"]) {}
@@ -55,9 +56,9 @@ export class Alpaca {
     return { isOpen: c.is_open, nextOpen: new Date(c.next_open), nextClose: new Date(c.next_close), now: new Date(c.timestamp) };
   }
 
-  async bars(symbol: string, timeframe = "5Min", limit = 60): Promise<Bar[]> {
+  async bars(symbol: string, timeframe = "5Min", limit = 60, feed = "iex"): Promise<Bar[]> {
     const start = new Date(Date.now() - 5 * 24 * 3600_000).toISOString();
-    const q = new URLSearchParams({ timeframe, start, limit: "10000", feed: "iex", adjustment: "raw" });
+    const q = new URLSearchParams({ timeframe, start, limit: "10000", feed, adjustment: "raw" });
     const r = await this.call<{ bars: Bar[] | null }>(this.cfg.dataUrl, `/v2/stocks/${symbol}/bars?${q}`);
     return (r.bars ?? []).slice(-limit);
   }
@@ -103,11 +104,30 @@ export class Alpaca {
     return days.map((d) => d.date);
   }
 
+  /**
+   * Limit order that may fill outside regular hours (pre-market / after-hours). Alpaca only allows
+   * limit + day + extended_hours there; fractional quantities are fine.
+   */
+  submitLimitExtended(symbol: string, qty: number, side: "buy" | "sell", limitPrice: number): Promise<Order> {
+    return this.trade<Order>("/v2/orders", {
+      method: "POST",
+      body: JSON.stringify({
+        symbol, qty: String(qty), side, type: "limit", limit_price: limitPrice.toFixed(2),
+        time_in_force: "day", extended_hours: true,
+      }),
+    });
+  }
+
+  asset(symbol: string): Promise<Asset> { return this.trade<Asset>(`/v2/assets/${encodeURIComponent(symbol)}`); }
+
   /** Buy orders placed since `since` (counts trades taken today, across restarts). */
   async buysSince(since: Date): Promise<number> {
     const q = new URLSearchParams({ status: "all", after: since.toISOString(), limit: "200", direction: "desc" });
     const orders = await this.trade<Order[]>(`/v2/orders?${q}`);
-    return orders.filter((o) => o.side === "buy" && o.status !== "canceled" && o.status !== "rejected").length;
+    // A canceled order still counts if part of it filled (EU limit orders are canceled when they don't fill in time).
+    const counts = (o: Order) =>
+      o.status === "rejected" ? false : o.status === "canceled" || o.status === "expired" ? Number(o.filled_qty) > 0 : true;
+    return orders.filter((o) => o.side === "buy" && counts(o)).length;
   }
 
   /** Profit or loss over roughly the last 7 days. */
@@ -165,6 +185,8 @@ export class Alpaca {
       body: JSON.stringify({ symbol, qty: String(Math.floor(qty)), side, type: "limit", limit_price: limitPrice.toFixed(2), time_in_force: "day" }),
     });
   }
+
+  async cancelAllOrders(): Promise<void> { await this.trade("/v2/orders", { method: "DELETE" }); }
 
   cancelOrder(id: string): Promise<void> { return this.trade(`/v2/orders/${id}`, { method: "DELETE" }); }
 

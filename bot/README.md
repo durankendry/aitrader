@@ -99,6 +99,30 @@ npm run dev
 
 Open http://localhost:5173 and click **KenAI Office**. If the bot isn't running, the tab plays a made-up demo day so you can still see it; press **Connect to bot** once the bot is up.
 
+## EU session (European stocks in US pre-market)
+
+Optional (`EU_ENABLED=yes`), **paper only** for now. Alpaca doesn't let personal accounts trade on Europe's exchanges, but many big European companies are also listed in the US (ASML, SAP, Novo Nordisk `NVO`, Shell `SHEL`, AstraZeneca `AZN`) and so are Europe ETFs (`VGK`, `EZU`). US pre-market runs 4:00 to 9:30 AM ET, which is while Frankfurt, Paris and Amsterdam are open, so European news moves these names then.
+
+How it trades: the same EMA test strategy, the same ticket chain (Scout -> Analyst -> Head Trader -> Risk -> Kenai -> Execution -> Auditor) and the same `risk.ts` limits as the US stock bot. EU trades share the **3 trades a day**, the **$0.60 daily stop** and the **$1.20 weekly stop** with US stocks. No entries in the first 15 minutes of pre-market or after 9:00 AM ET. Every EU position is sold by 9:20 AM ET; if one somehow isn't, it's sold right after the 9:30 open.
+
+Pre-market is thinner than the regular session, so:
+- Alpaca only takes **limit orders** then. Buys go in at most 0.3% above the last price and are canceled if they don't fill in 20 seconds. Sells go in up to 1% below and are re-priced every minute until they fill.
+- A stock with fewer than 6 five-minute bars in the last hour, or no trade in 15 minutes, is skipped.
+- At startup the bot asks Alpaca whether each `EU_SYMBOLS` stock is tradable and fractionable and drops any that aren't.
+
+Turn it on (PowerShell, from `D:\obsid\aitrader\bot`):
+
+```powershell
+notepad .env
+# add these two lines, save, close Notepad:
+#   EU_ENABLED=yes
+#   EU_SYMBOLS=ASML,SAP,NVO,SHEL,AZN,VGK,EZU
+npm run check   # lists each EU stock as OK or skipped, and how many pre-market bars it has
+npm start
+```
+
+EU trades show up in the vault journal as bot `eu`.
+
 ## News scanner
 
 Optional (`NEWS_ENABLED=yes`). Every minute it reads Alpaca's free news feed (your normal Alpaca keys), scores each headline with plain keyword rules ("beats estimates" +3, "raises guidance" +3, "FDA approves" +4, "downgrade" -2, "SEC investigation" -3, and so on), and checks how the stock is moving today. It texts you headlines scoring ±3 or more when the stock is already moving 1%+ the same way ("✅ moving"), plus any scored headline on your watchlist (⭐). At most 8 texts an hour. Every scored headline is logged in `AIBotTrader/News/YYYY-MM-DD News.md` in the vault.
