@@ -1,175 +1,276 @@
-// pump.fun trader: watches new launches (PumpPortal websocket), buys the ones that pass
-// the filter, and sells on take-profit / stop-loss / time limit.
-// practice mode simulates every trade from live bonding-curve prices and spends nothing.
-// live mode signs real transactions with the burner wallet in bot/pump-wallet.json.
-import {
-  Connection,
-  Keypair,
-  PublicKey,
-  TransactionInstruction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import { buyQuoteTokens, decodeCurve, sellQuoteSol, type Curve } from "./curve.ts";
-import { exitReason, skipReason, type NewToken, type PumpLimits } from "./rules.ts";
+// pump.fun momentum trader.
+// 1. Every PUMP_SCAN_SEC it scans the busiest pump.fun coins (GeckoTerminal) and buys the hot ones.
+// 2. It streams every trade on the coins it holds (PumpPortal websocket) and checks the exit rules
+//    on each trade, so a dump or trailing stop triggers within one trade, not on a timer.
+// 3. Buys and sells go through PumpPortal's Lightning API, which signs and lands them quickly
+//    from the wallet linked to PUMP_API_KEY.
+// practice mode does everything except send orders: fills are simulated at the streamed price.
+import { Connection, PublicKey } from "@solana/web3.js";
+import { exitReason, pickCoins, type HotCoin, type PumpLimits } from "./rules.ts";
+import { scanHotCoins } from "./scanner.ts";
 
-const PUMP_PROGRAM = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+const TRADE_URL = "https://pumpportal.fun/api/trade";
 const WS_URL = "wss://pumpportal.fun/api/data";
-const TRADE_URL = "https://pumpportal.fun/api/trade-local";
+const FEE = 0.01; // PumpPortal Lightning fee per side, roughly; pump.fun's own fee is in the streamed prices
 
 export interface PumpConfig {
   mode: "practice" | "live";
+  apiKey: string;
+  walletAddress: string;
   rpcUrl: string;
-  slippagePct: number;
-  priorityFeeSol: number;
-  limits: PumpLimits;
+  dexes: string[];
+  scanSec: number;
+  buySlippagePct: number;
+  sellSlippagePct: number;
+  buyPriorityFeeSol: number;
+  sellPriorityFeeSol: number;
   practiceStartSol: number;
+  limits: PumpLimits;
 }
 
 interface Position {
   mint: string;
-  symbol: string;
-  curve: PublicKey;
+  name: string;
   costSol: number;
-  tokens: bigint; // raw units
   openedMs: number;
-  lastValueSol: number | null;
+  entry: number; // market cap (SOL) at entry; 0 until the first streamed trade
+  peak: number;
+  last: number;
+  prev: number;
   selling: boolean;
 }
 
-export interface Trade { symbol: string; pnlSol: number }
+interface TradeMsg {
+  mint?: string;
+  txType?: string;
+  marketCapSol?: number;
+}
 
 type Notify = (msg: string) => Promise<void>;
-const sol = (n: number) => `${n >= 0 ? "" : "-"}${Math.abs(n).toFixed(4)} SOL`;
+const sol = (n: number) => `${n < 0 ? "-" : ""}${Math.abs(n).toFixed(4)} SOL`;
+const today = () => new Date().toISOString().slice(0, 10);
 
 export class PumpTrader {
   private conn: Connection;
-  private positions = new Map<string, Position>();
   private ws: WebSocket | null = null;
+  private positions = new Map<string, Position>();
+  private recent = new Map<string, number>(); // mint -> last time we traded it
   private lastBuyMs = 0;
-  private practiceBalance: number;
   private balanceSol = 0;
-  readonly closed: Trade[] = [];
+  private practiceBalance: number;
+  private day = today();
+  private dayPnl = 0;
+  private trades: number[] = [];
+  private emptyScans = 0;
   paused = false;
 
   constructor(
     private cfg: PumpConfig,
-    private wallet: Keypair | null,
     private notify: Notify,
   ) {
-    if (cfg.mode === "live" && !wallet) throw new Error("Live pump trading needs bot/pump-wallet.json (npm run pump:wallet).");
+    if (!cfg.apiKey) throw new Error("Pump.fun needs PUMP_API_KEY in bot/.env (from pumpportal.fun/trading-api/setup).");
+    if (cfg.mode === "live" && !cfg.walletAddress) {
+      throw new Error("Live pump.fun needs PUMP_WALLET_ADDRESS (the public address of the PumpPortal wallet).");
+    }
     this.conn = new Connection(cfg.rpcUrl, "confirmed");
     this.practiceBalance = cfg.practiceStartSol;
   }
 
   async start() {
     await this.refreshBalance();
+    const l = this.cfg.limits;
     await this.notify(
-      `🎰 Pump.fun ${this.cfg.mode === "live" ? "LIVE" : "practice"} mode on. Balance ${sol(this.balanceSol)}. ` +
-        `Buys ${this.cfg.limits.buySol} SOL per coin, max ${this.cfg.limits.maxOpen} at once, ` +
-        `+${this.cfg.limits.takeProfitPct}% / -${this.cfg.limits.stopLossPct}% / ${this.cfg.limits.maxHoldMin} min.`,
+      `🎰 Pump.fun ${this.cfg.mode === "live" ? "LIVE" : "practice"} on. Balance ${sol(this.balanceSol)}.\n` +
+        `Buys ${l.buySol} SOL of coins with ${l.minBuyers5m}+ buyers in 5 min, up to ${l.maxOpen} at once.\n` +
+        `Exits: dump -${l.dumpPct}% in one trade, stop -${l.stopLossPct}%, trailing ${l.trailPct}% after +${l.trailStartPct}%, ` +
+        `take-profit +${l.takeProfitPct}%, ${l.maxHoldMin} min max. Daily stop -${l.dailyLossSol} SOL.`,
     );
     this.connect();
-    setInterval(() => this.monitor().catch((e) => console.error("pump monitor:", e)), 4000);
+    setInterval(
+      () => this.scan().catch((e) => console.error("pump scan:", e instanceof Error ? e.message : e)),
+      this.cfg.scanSec * 1000,
+    );
+    setInterval(() => this.checkTimers(), 2000);
     setInterval(() => this.refreshBalance().catch(() => {}), 60_000);
   }
 
+  // ---------- live trade stream ----------
   private connect() {
-    const ws = new WebSocket(WS_URL);
+    const ws = new WebSocket(`${WS_URL}?api-key=${encodeURIComponent(this.cfg.apiKey)}`);
     this.ws = ws;
-    ws.addEventListener("open", () => ws.send(JSON.stringify({ method: "subscribeNewToken" })));
+    ws.addEventListener("open", () => {
+      const keys = [...this.positions.keys()];
+      if (keys.length) ws.send(JSON.stringify({ method: "subscribeTokenTrade", keys }));
+    });
     ws.addEventListener("message", (ev) => {
+      let m: TradeMsg;
       try {
-        const msg = JSON.parse(String(ev.data)) as NewToken;
-        if (msg.mint) this.onNewToken(msg).catch((e) => console.error("pump buy:", e));
+        m = JSON.parse(String(ev.data)) as TradeMsg;
       } catch {
-        /* ignore non-JSON */
+        return;
       }
+      if (m.mint && (m.txType === "buy" || m.txType === "sell")) this.onTrade(m);
     });
     ws.addEventListener("close", () => {
       this.ws = null;
-      setTimeout(() => this.connect(), 5000);
+      setTimeout(() => this.connect(), 2000);
     });
     ws.addEventListener("error", () => ws.close());
   }
 
-  private async refreshBalance() {
-    if (this.cfg.mode === "practice" || !this.wallet) {
-      this.balanceSol = this.practiceBalance;
-      return;
+  private watch(mint: string, on: boolean) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ method: on ? "subscribeTokenTrade" : "unsubscribeTokenTrade", keys: [mint] }));
     }
-    this.balanceSol = Number(await this.conn.getBalance(this.wallet.publicKey)) / 1e9;
   }
 
-  private async onNewToken(t: NewToken) {
-    const now = Date.now();
-    if (this.paused) return;
-    if (skipReason(t, this.positions.size, this.lastBuyMs, now, this.balanceSol, this.cfg.limits)) return;
-    this.lastBuyMs = now;
-    const curve = t.bondingCurveKey
-      ? new PublicKey(t.bondingCurveKey)
-      : (await PublicKey.findProgramAddress([new TextEncoder().encode("bonding-curve"), new PublicKey(t.mint).toBytes()], PUMP_PROGRAM))[0];
-    const symbol = (t.symbol || "?").slice(0, 12);
-    const buySol = this.cfg.limits.buySol;
+  private onTrade(m: TradeMsg) {
+    const p = this.positions.get(m.mint!);
+    if (!p) return;
+    const mcap = m.marketCapSol ?? 0;
+    if (!(mcap > 0)) return;
+    p.prev = p.last || mcap;
+    p.last = mcap;
+    p.peak = Math.max(p.peak, mcap);
+    if (p.selling && !p.entry) return; // still buying: entry is set once the buy lands
+    if (!p.entry) p.entry = mcap;
+    this.maybeExit(p);
+  }
 
-    let tokens: bigint;
-    let costSol = buySol;
+  private maybeExit(p: Position) {
+    if (p.selling) return;
+    const why = exitReason(
+      { entry: p.entry, peak: p.peak || p.entry, last: p.last, prev: p.prev, heldMs: Date.now() - p.openedMs },
+      this.cfg.limits,
+    );
+    if (why) this.sell(p, why).catch((e) => console.error("pump sell:", e));
+  }
+
+  private checkTimers() {
+    for (const p of this.positions.values()) this.maybeExit(p);
+  }
+
+  // ---------- scanning and buying ----------
+  private async scan() {
+    this.rollDay();
+    if (!this.canBuy()) return;
+    const coins = await scanHotCoins(this.cfg.dexes);
+    this.emptyScans = coins.length ? 0 : this.emptyScans + 1;
+    if (this.emptyScans === 10) {
+      await this.notify(`⚠️ Pump.fun scanner found no coins on ${this.cfg.dexes.join(", ")} 10 times in a row. GeckoTerminal may be down or rate-limiting.`);
+    }
+    const now = Date.now();
+    const picks = pickCoins(
+      coins,
+      this.cfg.limits,
+      (mint) => this.positions.has(mint) || now - (this.recent.get(mint) ?? 0) < 30 * 60_000,
+    );
+    console.log(`${new Date().toLocaleTimeString()}  pump scan: ${coins.length} coins, ${picks.length} hot enough`);
+    for (const c of picks) {
+      if (!this.canBuy()) break;
+      await this.buy(c);
+    }
+  }
+
+  private canBuy(): boolean {
+    const l = this.cfg.limits;
+    if (this.paused || this.positions.size >= l.maxOpen) return false;
+    if (Date.now() - this.lastBuyMs < l.cooldownSec * 1000) return false;
+    if (this.balanceSol - l.buySol < l.minBalanceSol) return false;
+    return true;
+  }
+
+  private async buy(c: HotCoin) {
+    const l = this.cfg.limits;
+    this.lastBuyMs = Date.now();
+    this.recent.set(c.mint, Date.now());
+    const p: Position = {
+      mint: c.mint,
+      name: c.name.split(" / ")[0].slice(0, 16),
+      costSol: l.buySol,
+      openedMs: Date.now(),
+      entry: 0,
+      peak: 0,
+      last: 0,
+      prev: 0,
+      selling: true, // blocks exits until the buy has landed
+    };
+    this.positions.set(c.mint, p);
+    this.watch(c.mint, true); // stream before buying so the entry price is fresh
+
     if (this.cfg.mode === "practice") {
-      const c = await this.readCurve(curve);
-      if (!c) return;
-      tokens = buyQuoteTokens(c, buySol);
-      this.practiceBalance -= buySol;
+      this.practiceBalance -= l.buySol;
     } else {
       await this.refreshBalance();
       const before = this.balanceSol;
-      const sig = await this.trade({ action: "buy", mint: t.mint, amount: buySol, denominatedInSol: "true", pool: "pump" });
-      if (!sig) return;
-      tokens = await this.tokenBalance(t.mint);
-      if (tokens === 0n) {
-        await this.notify(`⚠️ Bought ${symbol} but no tokens showed up yet. Will retry selling on the time limit.`);
+      const sig = await this.lightning({
+        action: "buy",
+        mint: c.mint,
+        amount: l.buySol,
+        denominatedInSol: "true",
+        slippage: this.cfg.buySlippagePct,
+        priorityFee: this.cfg.buyPriorityFeeSol,
+      });
+      if (!sig || !(await this.confirmed(sig, `buy ${p.name}`))) {
+        this.positions.delete(c.mint);
+        this.watch(c.mint, false);
+        return;
       }
       await this.refreshBalance();
-      costSol = Math.max(buySol, before - this.balanceSol); // includes fees and account rent
+      p.costSol = Math.max(l.buySol, before - this.balanceSol);
     }
     await this.refreshBalance();
-    this.positions.set(t.mint, { mint: t.mint, symbol, curve, costSol, tokens, openedMs: now, lastValueSol: null, selling: false });
-    await this.notify(`🟢 ${this.tag()}Bought ${symbol} for ${costSol.toFixed(4)} SOL\nhttps://pump.fun/coin/${t.mint}`);
+    p.openedMs = Date.now();
+    p.entry = p.last; // latest streamed price; 0 means "set on the next trade"
+    p.peak = p.last;
+    p.selling = false;
+    await this.notify(
+      `🟢 ${this.tag()}Bought ${p.name} for ${p.costSol.toFixed(4)} SOL · ${c.buyers5m} buyers/5m, ` +
+        `+${c.change5mPct.toFixed(0)}%, mcap $${Math.round(c.mcapUsd).toLocaleString()}\nhttps://pump.fun/coin/${c.mint}`,
+    );
   }
 
-  private async monitor() {
-    for (const p of this.positions.values()) {
-      if (p.selling) continue;
-      const c = await this.readCurve(p.curve).catch(() => null);
-      if (p.tokens === 0n && this.cfg.mode === "live") p.tokens = await this.tokenBalance(p.mint).catch(() => 0n);
-      p.lastValueSol = c && !c.complete ? sellQuoteSol(c, p.tokens) : p.lastValueSol;
-      const why = exitReason(p.costSol, p.lastValueSol, Date.now() - p.openedMs, this.cfg.limits, c?.complete);
-      if (why) await this.sell(p, why);
-    }
-  }
-
+  // ---------- selling ----------
   private async sell(p: Position, why: string) {
     p.selling = true;
     let received: number;
     if (this.cfg.mode === "practice") {
-      received = p.lastValueSol ?? 0;
+      const ratio = p.entry > 0 && p.last > 0 ? p.last / p.entry : 1;
+      received = p.costSol * ratio * (1 - FEE) * (1 - FEE);
       this.practiceBalance += received;
     } else {
       await this.refreshBalance();
       const before = this.balanceSol;
-      const sig = await this.trade({ action: "sell", mint: p.mint, amount: "100%", denominatedInSol: "false", pool: "auto" });
-      if (!sig) {
-        p.selling = false; // try again on the next check
+      const sig = await this.lightning({
+        action: "sell",
+        mint: p.mint,
+        amount: "100%",
+        denominatedInSol: "false",
+        slippage: this.cfg.sellSlippagePct,
+        priorityFee: this.cfg.sellPriorityFeeSol,
+      });
+      if (!sig || !(await this.confirmed(sig, `sell ${p.name}`))) {
+        p.selling = false; // retried on the next trade or timer tick
         return;
       }
-      await this.closeEmptyTokenAccounts(p.mint).catch((e) => console.error("close account:", e));
       await this.refreshBalance();
       received = Math.max(0, this.balanceSol - before);
     }
     this.positions.delete(p.mint);
+    this.watch(p.mint, false);
     await this.refreshBalance();
     const pnl = received - p.costSol;
-    this.closed.push({ symbol: p.symbol, pnlSol: pnl });
-    await this.notify(`${pnl >= 0 ? "💰" : "🔴"} ${this.tag()}Sold ${p.symbol}: ${why}. P&L ${sol(pnl)}. Balance ${sol(this.balanceSol)}.`);
+    this.dayPnl += pnl;
+    this.trades.push(pnl);
+    const secs = Math.round((Date.now() - p.openedMs) / 1000);
+    await this.notify(
+      `${pnl >= 0 ? "💰" : "🔴"} ${this.tag()}Sold ${p.name} after ${secs}s: ${why}. ` +
+        `P&L ${sol(pnl)}. Today ${sol(this.dayPnl)}. Balance ${sol(this.balanceSol)}.`,
+    );
+    if (!this.paused && this.dayPnl <= -this.cfg.limits.dailyLossSol) {
+      this.paused = true;
+      await this.notify(`⛔ Pump.fun daily loss stop hit (${sol(this.dayPnl)}). No more buys today. /pumpstart to override.`);
+    }
   }
 
   async sellAll(reason = "sell-all from phone") {
@@ -177,108 +278,76 @@ export class PumpTrader {
   }
 
   status(): string {
-    const total = this.closed.reduce((s, t) => s + t.pnlSol, 0);
-    const wins = this.closed.filter((t) => t.pnlSol > 0).length;
+    const wins = this.trades.filter((t) => t > 0).length;
     const lines = [
       `🎰 Pump.fun ${this.cfg.mode} · ${this.paused ? "⛔ paused" : "▶️ hunting"} · balance ${sol(this.balanceSol)}`,
-      `Closed ${this.closed.length} trades (${wins} wins), total ${sol(total)}`,
+      `Today ${sol(this.dayPnl)} · ${this.trades.length} trades since start (${wins} wins)`,
     ];
     for (const p of this.positions.values()) {
-      const mins = ((Date.now() - p.openedMs) / 60_000).toFixed(1);
-      lines.push(`${p.symbol}: cost ${p.costSol} SOL, now ${p.lastValueSol == null ? "?" : p.lastValueSol.toFixed(4)} SOL, ${mins} min`);
+      const pnl = p.entry > 0 ? `${((p.last / p.entry - 1) * 100).toFixed(0)}%` : "?";
+      lines.push(`${p.name}: ${pnl}, ${Math.round((Date.now() - p.openedMs) / 1000)}s`);
     }
     return lines.join("\n");
   }
 
+  // ---------- plumbing ----------
   private tag() {
     return this.cfg.mode === "practice" ? "[practice] " : "";
   }
 
-  private async readCurve(curve: PublicKey): Promise<Curve | null> {
-    const info = await this.conn.getAccountInfo(curve);
-    return info ? decodeCurve(info.data) : null;
-  }
-
-  private async tokenBalance(mint: string): Promise<bigint> {
-    const res = await this.conn.getParsedTokenAccountsByOwner(this.wallet!.publicKey, { mint: new PublicKey(mint) });
-    let total = 0n;
-    for (const a of res.value) {
-      const amt = (a.account.data as { parsed?: { info?: { tokenAmount?: { amount?: string } } } }).parsed?.info?.tokenAmount?.amount;
-      if (amt) total += BigInt(amt);
+  private rollDay() {
+    if (this.day !== today()) {
+      this.day = today();
+      this.dayPnl = 0;
     }
-    return total;
   }
 
-  /** Get a transaction from PumpPortal, sign it with the burner wallet, send it, and wait for it. */
-  private async trade(params: Record<string, string | number>): Promise<string | null> {
-    const res = await fetch(TRADE_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        publicKey: this.wallet!.publicKey.toBase58(),
-        slippage: this.cfg.slippagePct,
-        priorityFee: this.cfg.priorityFeeSol,
-        ...params,
-      }),
-    });
-    if (res.status !== 200) {
-      await this.notify(`⚠️ ${params.action} ${params.mint} refused by PumpPortal: ${res.status} ${(await res.text()).slice(0, 120)}`);
-      return null;
+  private async refreshBalance() {
+    if (this.cfg.mode === "practice") {
+      this.balanceSol = this.practiceBalance;
+      return;
     }
-    const tx = VersionedTransaction.deserialize(new Uint8Array(await res.arrayBuffer()));
-    await tx.sign([this.wallet!]);
-    return this.sendAndConfirm(tx, `${params.action} ${params.mint}`);
+    this.balanceSol = Number(await this.conn.getBalance(new PublicKey(this.cfg.walletAddress))) / 1e9;
   }
 
-  private async sendAndConfirm(tx: VersionedTransaction, label: string): Promise<string | null> {
+  /** PumpPortal Lightning: they build, sign with the API key's wallet, and send. Returns the signature. */
+  private async lightning(body: Record<string, string | number>): Promise<string | null> {
     try {
-      const sig = await this.conn.sendRawTransaction(tx.serialize(), { maxRetries: 3n });
-      for (let i = 0; i < 30; i++) {
-        await new Promise((r) => setTimeout(r, 1500));
-        const st = (await this.conn.getSignatureStatuses([sig])).value[0];
-        if (st?.err) {
-          await this.notify(`⚠️ ${label} failed on-chain: https://solscan.io/tx/${sig}`);
-          return null;
-        }
-        if (st?.confirmationStatus === "confirmed" || st?.confirmationStatus === "finalized") return sig;
+      const res = await fetch(`${TRADE_URL}?api-key=${encodeURIComponent(this.cfg.apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, pool: "auto", skipPreflight: "true" }),
+      });
+      const text = await res.text();
+      let j: { signature?: string; errors?: unknown } = {};
+      try {
+        j = JSON.parse(text);
+      } catch {
+        /* not JSON */
       }
-      await this.notify(`⚠️ ${label} not confirmed after 45s: https://solscan.io/tx/${sig}`);
-      return null;
+      const errs = Array.isArray(j.errors) ? j.errors : j.errors ? [j.errors] : [];
+      if (!res.ok || !j.signature || errs.length) {
+        await this.notify(`⚠️ ${body.action} ${body.mint} failed: ${(errs.length ? JSON.stringify(errs) : text).slice(0, 160)}`);
+        return null;
+      }
+      return j.signature;
     } catch (e) {
-      await this.notify(`⚠️ ${label} failed: ${e instanceof Error ? e.message.slice(0, 150) : e}`);
+      await this.notify(`⚠️ ${body.action} failed: ${e instanceof Error ? e.message : e}`);
       return null;
     }
   }
 
-  /** Each coin's token account holds ~0.002 SOL of rent. Close empty ones to get it back. */
-  private async closeEmptyTokenAccounts(mint: string) {
-    const owner = this.wallet!.publicKey;
-    const res = await this.conn.getParsedTokenAccountsByOwner(owner, { mint: new PublicKey(mint) });
-    const ixs: TransactionInstruction[] = [];
-    for (const a of res.value) {
-      const amt = (a.account.data as { parsed?: { info?: { tokenAmount?: { amount?: string } } } }).parsed?.info?.tokenAmount?.amount;
-      if (amt !== "0") continue;
-      ixs.push(
-        new TransactionInstruction({
-          programId: a.account.owner, // classic Token or Token-2022; both use CloseAccount = 9
-          keys: [
-            { pubkey: a.pubkey, isSigner: false, isWritable: true },
-            { pubkey: owner, isSigner: false, isWritable: true },
-            { pubkey: owner, isSigner: true, isWritable: false },
-          ],
-          data: new Uint8Array([9]),
-        }),
-      );
+  private async confirmed(sig: string, label: string): Promise<boolean> {
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 750));
+      const st = (await this.conn.getSignatureStatuses([sig]).catch(() => null))?.value[0];
+      if (st?.err) {
+        await this.notify(`⚠️ ${label} failed on-chain: https://solscan.io/tx/${sig}`);
+        return false;
+      }
+      if (st?.confirmationStatus === "confirmed" || st?.confirmationStatus === "finalized") return true;
     }
-    if (!ixs.length) return;
-    const { blockhash } = await this.conn.getLatestBlockhash();
-    const msg = new TransactionMessage({ payerKey: owner, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message();
-    const tx = new VersionedTransaction(msg);
-    await tx.sign([this.wallet!]);
-    await this.sendAndConfirm(tx, "close token account");
-  }
-
-  stop() {
-    this.ws?.close();
+    await this.notify(`⚠️ ${label} not confirmed after 30s: https://solscan.io/tx/${sig}`);
+    return false;
   }
 }

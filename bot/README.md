@@ -70,15 +70,27 @@ Leave the window open. Crypto trades any time; stocks only trade 9:30 AM to 4:00
 
 ## Pump.fun (high risk)
 
-Optional. Trades brand-new Solana memecoins on pump.fun. Most of these coins go to zero; only use money you are fine losing.
+Optional. Day-trades hot Solana memecoins on pump.fun. Most of these coins go to zero and rugs happen within a single block; only use money you are fine losing.
 
-How it trades: it watches every new launch (PumpPortal's free feed), buys a coin only if it has a name, the creator's own first buy was 0.2–3 SOL and the market cap is still small, then sells at **+50%**, **-25%**, or after **5 minutes**, whichever comes first. One buy every 2 minutes at most, 2 coins at once, 0.01 SOL each. It stops buying when the wallet drops to 0.01 SOL. All of these are settings in `.env`.
+**How it picks coins:** every 15 seconds it scans the busiest pump.fun coins (GeckoTerminal) and buys ones with 30+ different buyers in the last 5 minutes, more buys than sells, price up 3–100% in 5 minutes, and a market cap between $8k and $2M. Busiest first, up to 3 at once, one buy every 20 seconds, 0.01 SOL each.
 
-It uses its **own burner wallet**, never your Phantom wallet.
+**How it gets out:** it streams every trade on the coins it holds and checks these on each trade:
+- one trade drops the price 12% or more: sell now (rug or dump)
+- down 15%: stop-loss
+- once up 15%, sell if it falls 10% from its peak (trailing stop)
+- up 100%: take profit
+- 4 minutes max
 
-1. **Practice first** (fake trades, real prices, no wallet needed). In `.env` set `PUMP_ENABLED=yes` and `PUMP_MODE=practice`, then `npm start`. Watch the Telegram texts for a while.
-2. **Go live:** run `npm run pump:wallet`. It creates `pump-wallet.json` (your burner's key, git-ignored; back it up privately and never share it) and prints an address. In Phantom, send your test SOL to that address. Run `npm run pump:wallet` again to see the balance, then set `PUMP_MODE=live` in `.env` and restart with `npm start`.
+It stops buying for the day after losing 0.03 SOL. Every number is a setting in `.env`.
 
-Telegram commands: `/pump` status, `/pumpstop` no new buys, `/pumpstart` resume, `/pumpsell` sell all coins now. `/stop` and `/flatten` also cover pump.fun.
+**Speed:** orders go through PumpPortal's Lightning API (about 1% fee per side), with a higher priority fee and 40% slippage on sells so getting out wins over the exact price.
 
-Costs: each round trip pays about 1% pump.fun fees plus 0.5% PumpPortal fees each way, plus a tiny network fee. The bot closes each coin's token account after selling to get back its ~0.002 SOL deposit.
+### Setup
+1. Go to https://pumpportal.fun/trading-api/setup, click **Create Wallet & API Key**, and save all three values in your vault (they can't be recovered).
+2. Send SOL to that wallet's public address (at least 0.02 SOL; the trade stream also costs a tiny amount from it).
+3. In `.env` set `PUMP_ENABLED=yes`, `PUMP_MODE=practice`, `PUMP_API_KEY=` your key, and `PUMP_WALLET_ADDRESS=` the public address. Never put the private key in `.env`.
+4. `npm start`. Practice mode simulates fills at live prices. When you're happy, set `PUMP_MODE=live` and restart.
+
+Telegram: `/pump` status, `/pumpstop` no new buys, `/pumpstart` resume, `/pumpsell` sell all now. `/stop` and `/flatten` also cover pump.fun.
+
+**Old burner wallet** (from the first version): `npm run pump:wallet` shows its balance, and `npm run pump:wallet -- send <address>` moves its SOL to another wallet, such as the PumpPortal one.

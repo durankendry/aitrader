@@ -6,7 +6,6 @@ import { blockReason, dayPnl, exitReason, normSymbol, qtyFor, type BotState } fr
 import { emaCrossSignal } from "./strategy.ts";
 import { Telegram } from "./telegram.ts";
 import { PumpTrader } from "./pump/trader.ts";
-import { loadWallet } from "./pump/wallet.ts";
 
 const cfg = loadConfig();
 const alpaca = new Alpaca(cfg.alpaca);
@@ -196,7 +195,7 @@ async function commandLoop() {
 
 await notify(`🤖 AItrader started (${cfg.mode}). Stocks: ${cfg.symbols.join(", ") || "none"}. Crypto 24/7: ${cfg.cryptoSymbols.join(", ") || "off"}. Send /help for commands.`);
 if (cfg.pump.enabled) {
-  pump = new PumpTrader(cfg.pump, await loadWallet(), notify);
+  pump = new PumpTrader(cfg.pump, notify);
   await pump.start();
 }
 await Promise.all([tradingLoop(), commandLoop()]);
