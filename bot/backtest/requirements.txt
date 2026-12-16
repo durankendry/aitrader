@@ -1,6 +1,11 @@
-# Strategy tester + scorecard (Python). Pinned so a bad upstream release can't sneak in.
-vectorbt==1.2.2
+# Strategy tester + scorecard (Python 3.10+). Pinned so a bad upstream release can't sneak in.
+# Python 3.10/3.11 can't run the newest vectorbt/numpy, so they get the last versions that support them.
+vectorbt==1.2.2 ; python_version >= "3.12"
+pandas==3.1.2 ; python_version >= "3.12"
+numpy==2.5.5 ; python_version >= "3.12"
+vectorbt==1.0.0 ; python_version < "3.12"
+pandas==2.3.3 ; python_version < "3.12"
+numpy==2.2.6 ; python_version < "3.12"
+plotly==6.3.1 ; python_version < "3.12"
 quantstats==0.0.86
-pandas==3.1.2
-numpy==2.5.5
 requests==2.34.2

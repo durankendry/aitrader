@@ -1,4 +1,4 @@
-# Strategy tester + paper scorecard
+# Strategy tester + paper scorecard (Python 3.10+)
 
 Two Python tools that answer "is this strategy any good?" before real money is used.
 They only read data and write reports. They never place orders and never touch keys
